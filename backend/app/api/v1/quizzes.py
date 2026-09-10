@@ -1,0 +1,234 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
+from datetime import datetime, date
+import random
+
+from app.core.database import get_db
+from app.core.dependencies import get_current_user
+from app.models.user import User
+from app.models.course import Course
+from app.models.quiz import Quiz, QuizQuestion, QuizOption
+from app.models.enrollment import Enrollment, QuizAttempt
+from app.models.certificate import Certificate
+from app.schemas.quiz import (
+    QuizDetailResponse,
+    QuizQuestionResponse,
+    QuizOptionResponse,
+    QuizSubmissionRequest,
+    QuizSubmissionResponse,
+    QuizQuestionResult
+)
+from app.services.certificate_service import CertificateService
+
+router = APIRouter(prefix="/quizzes", tags=["Assessment Engine"])
+
+@router.get("/{quiz_id}", response_model=QuizDetailResponse)
+async def get_quiz_detail(
+    quiz_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    # Fetch quiz with questions and options
+    q_res = await db.execute(
+        select(Quiz)
+        .where(Quiz.id == quiz_id)
+        .options(
+            selectinload(Quiz.course),
+            selectinload(Quiz.questions).selectinload(QuizQuestion.options)
+        )
+    )
+    quiz = q_res.scalars().first()
+    if not quiz:
+        raise HTTPException(status_code=404, detail="Quiz not found")
+
+    # Check enrollment
+    enr_res = await db.execute(
+        select(Enrollment).where(
+            Enrollment.user_id == current_user.id,
+            Enrollment.course_id == quiz.course_id
+        )
+    )
+    enrollment = enr_res.scalars().first()
+    if not enrollment:
+        raise HTTPException(status_code=403, detail="You must be enrolled in the course to take this quiz")
+
+    # Fetch attempts
+    att_res = await db.execute(
+        select(QuizAttempt).where(
+            QuizAttempt.enrollment_id == enrollment.id,
+            QuizAttempt.quiz_id == quiz.id
+        ).order_by(QuizAttempt.attempt_number.asc())
+    )
+    attempts = att_res.scalars().all()
+    attempts_used = len(attempts)
+    highest_score = max([float(a.score_percentage) for a in attempts]) if attempts else None
+    has_passed = any(a.is_passed for a in attempts)
+
+    # Sanitize questions (do NOT send is_correct to client)
+    questions_out = []
+    for q in sorted(quiz.questions, key=lambda x: x.sort_order):
+        options_out = [
+            QuizOptionResponse(
+                id=opt.id,
+                option_text=opt.option_text,
+                sort_order=opt.sort_order
+            )
+            for opt in sorted(q.options, key=lambda x: x.sort_order)
+        ]
+        questions_out.append(
+            QuizQuestionResponse(
+                id=q.id,
+                question_text=q.question_text,
+                question_type=q.question_type,
+                points=q.points,
+                sort_order=q.sort_order,
+                options=options_out
+            )
+        )
+
+    return QuizDetailResponse(
+        id=quiz.id,
+        course_id=quiz.course_id,
+        lecture_id=quiz.lecture_id,
+        title=quiz.title,
+        description=quiz.description,
+        passing_percentage=quiz.passing_percentage,
+        time_limit_minutes=quiz.time_limit_minutes,
+        max_attempts=quiz.max_attempts,
+        total_questions=len(quiz.questions),
+        attempts_used=attempts_used,
+        highest_score=highest_score,
+        has_passed=has_passed,
+        questions=questions_out
+    )
+
+@router.post("/{quiz_id}/submit", response_model=QuizSubmissionResponse)
+async def submit_quiz_attempt(
+    quiz_id: int,
+    payload: QuizSubmissionRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    q_res = await db.execute(
+        select(Quiz)
+        .where(Quiz.id == quiz_id)
+        .options(
+            selectinload(Quiz.course).selectinload(Course.instructor),
+            selectinload(Quiz.questions).selectinload(QuizQuestion.options)
+        )
+    )
+    quiz = q_res.scalars().first()
+    if not quiz:
+        raise HTTPException(status_code=404, detail="Quiz not found")
+
+    enr_res = await db.execute(
+        select(Enrollment).where(
+            Enrollment.user_id == current_user.id,
+            Enrollment.course_id == quiz.course_id
+        ).options(selectinload(Enrollment.certificate))
+    )
+    enrollment = enr_res.scalars().first()
+    if not enrollment:
+        raise HTTPException(status_code=403, detail="Not enrolled in this course")
+
+    # Check attempt limit
+    att_res = await db.execute(
+        select(func.count(QuizAttempt.id)).where(
+            QuizAttempt.enrollment_id == enrollment.id,
+            QuizAttempt.quiz_id == quiz.id
+        )
+    )
+    attempts_count = att_res.scalar() or 0
+    if attempts_count >= quiz.max_attempts:
+        raise HTTPException(status_code=400, detail=f"Maximum attempt limit ({quiz.max_attempts}) reached for this assessment")
+
+    # Evaluate answers
+    correct_count = 0
+    total_questions = len(quiz.questions)
+    question_results = []
+
+    for q in quiz.questions:
+        selected_opt_id = payload.answers.get(q.id) or payload.answers.get(str(q.id))
+        correct_opt = next((opt for opt in q.options if opt.is_correct), None)
+        correct_opt_id = correct_opt.id if correct_opt else 0
+
+        is_correct = (selected_opt_id == correct_opt_id) if selected_opt_id is not None else False
+        if is_correct:
+            correct_count += 1
+
+        question_results.append(
+            QuizQuestionResult(
+                question_id=q.id,
+                question_text=q.question_text,
+                selected_option_id=selected_opt_id,
+                correct_option_id=correct_opt_id,
+                is_correct=is_correct,
+                explanation=q.explanation
+            )
+        )
+
+    score_pct = round((correct_count / total_questions * 100), 2) if total_questions > 0 else 100.0
+    is_passed = score_pct >= quiz.passing_percentage
+
+    # Save Attempt
+    attempt = QuizAttempt(
+        enrollment_id=enrollment.id,
+        quiz_id=quiz.id,
+        attempt_number=attempts_count + 1,
+        total_questions=total_questions,
+        correct_answers=correct_count,
+        score_percentage=score_pct,
+        is_passed=is_passed,
+        completed_at=datetime.utcnow()
+    )
+    db.add(attempt)
+    await db.commit()
+    await db.refresh(attempt)
+
+    # Certificate Generation Trigger
+    certificate_unlocked = False
+    cert_hash = None
+
+    if is_passed and quiz.course.has_certificate:
+        # Check if cert already exists
+        if not enrollment.certificate:
+            cert_no = f"CA-LMS-{quiz.course.id:03d}-{random.randint(10000, 99999)}"
+            verif_hash = CertificateService.generate_verification_hash(current_user.id, quiz.course.id, cert_no)
+            
+            new_cert = Certificate(
+                certificate_no=cert_no,
+                enrollment_id=enrollment.id,
+                user_id=current_user.id,
+                course_id=quiz.course.id,
+                issue_date=date.today(),
+                grade_percentage=score_pct,
+                verification_hash=verif_hash,
+                pdf_url=f"/api/v1/certificates/{verif_hash}/download"
+            )
+            db.add(new_cert)
+            enrollment.status = "COMPLETED"
+            enrollment.progress_percentage = 100
+            enrollment.completed_at = datetime.utcnow()
+            await db.commit()
+            await db.refresh(new_cert)
+
+            certificate_unlocked = True
+            cert_hash = verif_hash
+        else:
+            certificate_unlocked = True
+            cert_hash = enrollment.certificate.verification_hash
+
+    return QuizSubmissionResponse(
+        quiz_id=quiz.id,
+        attempt_id=attempt.id,
+        total_questions=total_questions,
+        correct_answers=correct_count,
+        score_percentage=score_pct,
+        passing_percentage=quiz.passing_percentage,
+        is_passed=is_passed,
+        certificate_unlocked=certificate_unlocked,
+        certificate_hash=cert_hash,
+        question_results=question_results
+    )
