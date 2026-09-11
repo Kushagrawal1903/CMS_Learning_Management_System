@@ -26,6 +26,12 @@ export interface LectureSummary {
   id: number;
   title: string;
   content_type: 'VIDEO' | 'ARTICLE' | 'QUIZ' | 'RESOURCE';
+  video_source_type?: 'LOCAL' | 'YOUTUBE' | 'NONE';
+  youtube_video_id?: string;
+  hls_playlist_url?: string;
+  video_thumbnail_url?: string;
+  video_status?: 'READY' | 'PROCESSING' | 'FAILED' | 'NONE';
+  video_processing_progress?: number;
   video_duration_seconds: number;
   is_previewable: boolean;
   sort_order: number;
@@ -86,7 +92,12 @@ export interface PlayerLecture {
   section_id: number;
   title: string;
   content_type: 'VIDEO' | 'ARTICLE' | 'QUIZ' | 'RESOURCE';
+  video_source_type?: 'LOCAL' | 'YOUTUBE' | 'NONE';
   youtube_video_id?: string;
+  hls_playlist_url?: string;
+  video_thumbnail_url?: string;
+  video_status?: 'READY' | 'PROCESSING' | 'FAILED' | 'NONE';
+  video_processing_progress?: number;
   video_duration_seconds: number;
   article_body?: string;
   resource_url?: string;

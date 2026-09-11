@@ -22,7 +22,12 @@ import {
   Award,
   AlertCircle,
   Clock,
-  CheckSquare
+  CheckSquare,
+  Upload,
+  HardDrive,
+  Youtube,
+  RefreshCw,
+  FileVideo
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -33,7 +38,12 @@ interface LectureItem {
   section_id: number;
   title: string;
   content_type: 'VIDEO' | 'ARTICLE' | 'RESOURCE';
+  video_source_type?: 'LOCAL' | 'YOUTUBE' | 'NONE';
   youtube_video_id?: string;
+  hls_playlist_url?: string;
+  video_thumbnail_url?: string;
+  video_status?: 'READY' | 'PROCESSING' | 'FAILED' | 'NONE';
+  video_processing_progress?: number;
   video_duration_seconds: number;
   article_body?: string;
   resource_url?: string;
@@ -115,7 +125,14 @@ export const CourseEditor: React.FC = () => {
   const [editingLectureId, setEditingLectureId] = useState<number | null>(null);
   const [lecTitle, setLecTitle] = useState('');
   const [lecType, setLecType] = useState<'VIDEO' | 'ARTICLE'>('VIDEO');
+  const [lecVideoSource, setLecVideoSource] = useState<'LOCAL' | 'YOUTUBE'>('LOCAL');
   const [lecYoutube, setLecYoutube] = useState('');
+  const [lecHlsUrl, setLecHlsUrl] = useState<string>('');
+  const [lecThumbnailUrl, setLecThumbnailUrl] = useState<string>('');
+  const [lecVideoStatus, setLecVideoStatus] = useState<string>('READY');
+  const [selectedVideoFile, setSelectedVideoFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
   const [lecDuration, setLecDuration] = useState<number>(600);
   const [lecArticle, setLecArticle] = useState('');
   const [lecIsPreview, setLecIsPreview] = useState(false);
@@ -285,7 +302,14 @@ export const CourseEditor: React.FC = () => {
     setEditingLectureId(null);
     setLecTitle('');
     setLecType('VIDEO');
+    setLecVideoSource('LOCAL');
     setLecYoutube('');
+    setLecHlsUrl('');
+    setLecThumbnailUrl('');
+    setLecVideoStatus('READY');
+    setSelectedVideoFile(null);
+    setUploadProgress(0);
+    setIsUploadingVideo(false);
     setLecDuration(600);
     setLecArticle('');
     setLecIsPreview(false);
@@ -297,7 +321,18 @@ export const CourseEditor: React.FC = () => {
     setEditingLectureId(lecture.id);
     setLecTitle(lecture.title);
     setLecType(lecture.content_type === 'ARTICLE' ? 'ARTICLE' : 'VIDEO');
+    setLecVideoSource(
+      lecture.video_source_type === 'YOUTUBE' 
+        ? 'YOUTUBE' 
+        : (lecture.hls_playlist_url ? 'LOCAL' : (lecture.youtube_video_id ? 'YOUTUBE' : 'LOCAL'))
+    );
     setLecYoutube(lecture.youtube_video_id || '');
+    setLecHlsUrl(lecture.hls_playlist_url || '');
+    setLecThumbnailUrl(lecture.video_thumbnail_url || '');
+    setLecVideoStatus(lecture.video_status || 'READY');
+    setSelectedVideoFile(null);
+    setUploadProgress(0);
+    setIsUploadingVideo(false);
     setLecDuration(lecture.video_duration_seconds || 600);
     setLecArticle(lecture.article_body || '');
     setLecIsPreview(lecture.is_previewable);
@@ -308,12 +343,15 @@ export const CourseEditor: React.FC = () => {
     e.preventDefault();
     if (!lecTitle.trim()) return;
     try {
+      let savedLectureId = editingLectureId;
+
       if (editingLectureId) {
-        // Update existing lecture
+        // Update existing lecture metadata
         await api.put(`/instructor/lectures/${editingLectureId}`, {
           title: lecTitle.trim(),
           content_type: lecType,
-          youtube_video_id: lecType === 'VIDEO' ? lecYoutube : null,
+          video_source_type: lecType === 'VIDEO' ? lecVideoSource : 'NONE',
+          youtube_video_id: (lecType === 'VIDEO' && lecVideoSource === 'YOUTUBE') ? lecYoutube : null,
           video_duration_seconds: lecType === 'VIDEO' ? Number(lecDuration) : 0,
           article_body: lecType === 'ARTICLE' ? lecArticle : null,
           is_previewable: lecIsPreview
@@ -321,20 +359,43 @@ export const CourseEditor: React.FC = () => {
         showToast('Lecture updated successfully!');
       } else if (targetSectionId) {
         // Create new lecture
-        await api.post(`/instructor/sections/${targetSectionId}/lectures`, {
+        const res = await api.post(`/instructor/sections/${targetSectionId}/lectures`, {
           title: lecTitle.trim(),
           content_type: lecType,
-          youtube_video_id: lecType === 'VIDEO' ? lecYoutube : null,
+          video_source_type: lecType === 'VIDEO' ? lecVideoSource : 'NONE',
+          youtube_video_id: (lecType === 'VIDEO' && lecVideoSource === 'YOUTUBE') ? lecYoutube : null,
           video_duration_seconds: lecType === 'VIDEO' ? Number(lecDuration) : 0,
           article_body: lecType === 'ARTICLE' ? lecArticle : null,
           is_previewable: lecIsPreview
         });
+        savedLectureId = res.data.lecture_id;
         showToast('New lecture added to section!');
       }
+
+      // If a local video file was selected, upload it now
+      if (lecType === 'VIDEO' && lecVideoSource === 'LOCAL' && selectedVideoFile && savedLectureId) {
+        setIsUploadingVideo(true);
+        const formData = new FormData();
+        formData.append('file', selectedVideoFile);
+
+        await api.post(`/instructor/lectures/${savedLectureId}/video-upload`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          onUploadProgress: (progressEvent) => {
+            if (progressEvent.total) {
+              const pct = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+              setUploadProgress(pct);
+            }
+          }
+        });
+        showToast('Video uploaded! Campus server is transcoding HLS streams.');
+      }
+
       setLectureModalOpen(false);
       fetchCourseData();
     } catch (e: any) {
       alert(e.response?.data?.detail || 'Failed to save lecture');
+    } finally {
+      setIsUploadingVideo(false);
     }
   };
 
@@ -644,6 +705,26 @@ export const CourseEditor: React.FC = () => {
                                 </div>
                                 <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500">
                                   <span>{lec.content_type}</span>
+                                  {lec.content_type === 'VIDEO' && (
+                                    <>
+                                      <span>&bull;</span>
+                                      {lec.video_source_type === 'LOCAL' || (lec.hls_playlist_url && !lec.youtube_video_id) ? (
+                                        <span className="inline-flex items-center gap-1 font-bold text-[10px] text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
+                                          <HardDrive className="h-3 w-3" /> Campus HLS
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 font-bold text-[10px] text-red-700 bg-red-50 px-2 py-0.5 rounded-md border border-red-200">
+                                          <Youtube className="h-3 w-3" /> YouTube
+                                        </span>
+                                      )}
+
+                                      {lec.video_status === 'PROCESSING' && (
+                                        <span className="inline-flex items-center gap-1 font-bold text-[10px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 animate-pulse">
+                                          <RefreshCw className="h-3 w-3 animate-spin" /> Transcoding ({lec.video_processing_progress || 10}%)
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
                                   {lec.content_type === 'VIDEO' && lec.video_duration_seconds > 0 && (
                                     <>
                                       <span>&bull;</span>
@@ -651,12 +732,6 @@ export const CourseEditor: React.FC = () => {
                                         <Clock className="h-3 w-3" />
                                         {Math.round(lec.video_duration_seconds / 60)} mins
                                       </span>
-                                    </>
-                                  )}
-                                  {lec.youtube_video_id && (
-                                    <>
-                                      <span>&bull;</span>
-                                      <span className="font-mono text-[10px] text-slate-400">ID: {lec.youtube_video_id}</span>
                                     </>
                                   )}
                                 </div>
@@ -1031,19 +1106,116 @@ export const CourseEditor: React.FC = () => {
 
               {lecType === 'VIDEO' ? (
                 <>
+                  {/* Video Source Selector Toggle */}
                   <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">
-                      YouTube Video URL or 11-char Video ID
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="https://www.youtube.com/watch?v=... or unlisted link"
-                      value={lecYoutube}
-                      onChange={(e) => setLecYoutube(e.target.value)}
-                      className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"
-                    />
+                    <label className="text-xs font-bold text-slate-700 block mb-1.5">Video Hosting Source</label>
+                    <div className="bg-slate-100 p-1 rounded-2xl flex items-center gap-1 border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setLecVideoSource('LOCAL')}
+                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                          lecVideoSource === 'LOCAL'
+                            ? 'bg-white text-indigo-900 shadow-xs border border-indigo-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <HardDrive className="h-3.5 w-3.5 text-indigo-600" />
+                        <span>Campus Server (HLS Video)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setLecVideoSource('YOUTUBE')}
+                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                          lecVideoSource === 'YOUTUBE'
+                            ? 'bg-white text-red-900 shadow-xs border border-red-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Youtube className="h-3.5 w-3.5 text-red-600" />
+                        <span>YouTube URL</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {lecVideoSource === 'LOCAL' ? (
+                    <div className="space-y-3">
+                      {/* Video File Upload Dropzone */}
+                      <div>
+                        <label className="text-xs font-bold text-slate-700 block mb-1">
+                          Upload Video File (.mp4, .mkv, .mov, .webm)
+                        </label>
+                        <div className="border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-indigo-50/40 rounded-2xl p-4 text-center transition-colors">
+                          <input
+                            type="file"
+                            id="videoFileInput"
+                            accept="video/mp4,video/mkv,video/mov,video/webm,video/avi"
+                            onChange={(e) => {
+                              if (e.target.files && e.target.files[0]) {
+                                setSelectedVideoFile(e.target.files[0]);
+                              }
+                            }}
+                            className="hidden"
+                          />
+                          <label htmlFor="videoFileInput" className="cursor-pointer flex flex-col items-center justify-center gap-1.5">
+                            <Upload className="h-6 w-6 text-indigo-600 animate-bounce" />
+                            <span className="text-xs font-bold text-indigo-950">
+                              {selectedVideoFile ? selectedVideoFile.name : 'Click to select video or drag and drop'}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              {selectedVideoFile 
+                                ? `${(selectedVideoFile.size / (1024 * 1024)).toFixed(1)} MB selected`
+                                : 'Auto-transcoded into multi-bitrate HLS streams with thumbnail extraction'}
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* Current Status if existing */}
+                      {lecHlsUrl && !selectedVideoFile && (
+                        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                            <span className="text-xs font-bold text-emerald-900">Active HLS Stream Ready</span>
+                          </div>
+                          <span className="text-[10px] font-mono text-emerald-700 truncate max-w-xs">{lecHlsUrl}</span>
+                        </div>
+                      )}
+
+                      {/* Upload Progress Bar if uploading */}
+                      {isUploadingVideo && (
+                        <div className="space-y-1.5 p-3 bg-indigo-50 border border-indigo-200 rounded-xl animate-in fade-in">
+                          <div className="flex justify-between text-xs font-bold text-indigo-950">
+                            <span>Uploading video to campus server...</span>
+                            <span>{uploadProgress}%</span>
+                          </div>
+                          <div className="w-full h-2 bg-indigo-200 rounded-full overflow-hidden">
+                            <div 
+                              className="h-full bg-indigo-600 transition-all duration-300"
+                              style={{ width: `${uploadProgress}%` }}
+                            />
+                          </div>
+                          <span className="text-[10px] text-indigo-700 block">
+                            FFmpeg will auto-transcode into 720p/1080p HLS chunks upon upload completion.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-xs font-bold text-slate-700 block mb-1">
+                        YouTube Video URL or 11-char Video ID
+                      </label>
+                      <input
+                        type="text"
+                        required={lecVideoSource === 'YOUTUBE'}
+                        placeholder="https://www.youtube.com/watch?v=... or unlisted link"
+                        value={lecYoutube}
+                        onChange={(e) => setLecYoutube(e.target.value)}
+                        className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900"
+                      />
+                    </div>
+                  )}
 
                   <div>
                     <label className="text-xs font-bold text-slate-700 block mb-1">Video Duration (Seconds)</label>

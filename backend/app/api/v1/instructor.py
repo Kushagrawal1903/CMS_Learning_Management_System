@@ -1,9 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, desc, delete
 from sqlalchemy.orm import selectinload
 from typing import List, Optional, Any
 import re
+import shutil
+from pathlib import Path
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
@@ -23,11 +25,14 @@ from app.schemas.instructor import (
     SectionUpdateRequest,
     LectureCreateRequest,
     LectureUpdateRequest,
+    VideoUploadResponse,
+    VideoStatusResponse,
     QuizCreateRequest,
     InstructorCourseCardResponse,
     InstructorStudentProgressResponse,
     InstructorStatsSummary
 )
+from app.services.video_transcoder import process_video_hls, RAW_UPLOADS_DIR, check_ffmpeg_installed
 
 router = APIRouter(prefix="/instructor", tags=["Instructor Studio"])
 
@@ -212,7 +217,12 @@ async def get_instructor_course_tree(
                 "section_id": lec.section_id,
                 "title": lec.title,
                 "content_type": lec.content_type,
+                "video_source_type": getattr(lec, "video_source_type", "YOUTUBE") or "YOUTUBE",
                 "youtube_video_id": lec.youtube_video_id,
+                "hls_playlist_url": getattr(lec, "hls_playlist_url", None),
+                "video_thumbnail_url": getattr(lec, "video_thumbnail_url", None),
+                "video_status": getattr(lec, "video_status", "READY") or "READY",
+                "video_processing_progress": getattr(lec, "video_processing_progress", 100) or 100,
                 "video_duration_seconds": lec.video_duration_seconds,
                 "article_body": lec.article_body,
                 "resource_url": lec.resource_url,
@@ -501,7 +511,12 @@ async def add_lecture(
         section_id=section.id,
         title=payload.title,
         content_type=payload.content_type,
+        video_source_type=payload.video_source_type or ("LOCAL" if payload.hls_playlist_url else "YOUTUBE"),
         youtube_video_id=yt_id,
+        hls_playlist_url=payload.hls_playlist_url,
+        video_thumbnail_url=payload.video_thumbnail_url,
+        video_status="READY",
+        video_processing_progress=100,
         video_duration_seconds=payload.video_duration_seconds or 600,
         article_body=payload.article_body,
         resource_url=payload.resource_url,
@@ -515,7 +530,9 @@ async def add_lecture(
         "message": "Lecture added successfully",
         "lecture_id": lecture.id,
         "title": lecture.title,
+        "video_source_type": lecture.video_source_type,
         "youtube_video_id": lecture.youtube_video_id,
+        "hls_playlist_url": lecture.hls_playlist_url,
         "sort_order": lecture.sort_order
     }
 
@@ -542,8 +559,16 @@ async def update_lecture(
         lecture.title = payload.title
     if payload.content_type is not None:
         lecture.content_type = payload.content_type
+    if payload.video_source_type is not None:
+        lecture.video_source_type = payload.video_source_type
     if payload.youtube_video_id is not None:
         lecture.youtube_video_id = extract_youtube_id(payload.youtube_video_id)
+    if payload.hls_playlist_url is not None:
+        lecture.hls_playlist_url = payload.hls_playlist_url
+    if payload.video_thumbnail_url is not None:
+        lecture.video_thumbnail_url = payload.video_thumbnail_url
+    if payload.video_status is not None:
+        lecture.video_status = payload.video_status
     if payload.video_duration_seconds is not None:
         lecture.video_duration_seconds = payload.video_duration_seconds
     if payload.article_body is not None:
@@ -580,6 +605,85 @@ async def delete_lecture(
     await db.delete(lecture)
     await db.commit()
     return {"message": "Lecture deleted successfully"}
+
+# ----------------------------------------------------
+# 6. VIDEO UPLOAD & TRANSCODING
+# ----------------------------------------------------
+@router.post("/lectures/{lecture_id}/video-upload", response_model=VideoUploadResponse)
+async def upload_lecture_video(
+    lecture_id: int,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Accepts raw MP4/MKV/MOV/WebM video, writes to temporary storage,
+    and initiates asynchronous HLS transcoding on the campus server.
+    """
+    l_res = await db.execute(
+        select(Lecture)
+        .where(Lecture.id == lecture_id)
+        .options(selectinload(Lecture.section).selectinload(CourseSection.course))
+    )
+    lecture = l_res.scalars().first()
+    if not lecture:
+        raise HTTPException(status_code=404, detail="Lecture not found")
+
+    if current_user.role != "ADMIN" and lecture.section.course.instructor_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to upload video for this course")
+
+    # Validate file extension
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in [".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts"]:
+        raise HTTPException(status_code=400, detail="Invalid video format. Allowed: .mp4, .mkv, .mov, .webm, .avi")
+
+    # Generate unique raw filename
+    raw_filename = f"{lecture_id}_raw_{os.urandom(4).hex()}{ext}"
+    raw_path = RAW_UPLOADS_DIR / raw_filename
+
+    # Stream write upload to disk
+    with open(raw_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    # Set initial state in DB
+    lecture.video_source_type = "LOCAL"
+    lecture.video_status = "PROCESSING"
+    lecture.video_processing_progress = 10
+    await db.commit()
+
+    # Trigger background transcoding
+    background_tasks.add_task(process_video_hls, lecture_id, str(raw_path))
+
+    return VideoUploadResponse(
+        lecture_id=lecture.id,
+        video_status="PROCESSING",
+        message="Video uploaded successfully. Transcoding started in background."
+    )
+
+
+@router.get("/lectures/{lecture_id}/video-status", response_model=VideoStatusResponse)
+async def get_lecture_video_status(
+    lecture_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Returns current HLS transcoding status for a lecture.
+    """
+    l_res = await db.execute(select(Lecture).where(Lecture.id == lecture_id))
+    lecture = l_res.scalars().first()
+    if not lecture:
+        raise HTTPException(status_code=404, detail="Lecture not found")
+
+    return VideoStatusResponse(
+        lecture_id=lecture.id,
+        video_status=getattr(lecture, "video_status", "READY") or "READY",
+        video_processing_progress=getattr(lecture, "video_processing_progress", 100) or 100,
+        hls_playlist_url=getattr(lecture, "hls_playlist_url", None),
+        video_thumbnail_url=getattr(lecture, "video_thumbnail_url", None),
+        video_duration_seconds=lecture.video_duration_seconds or 0
+    )
 
 # ----------------------------------------------------
 # 6. ENROLLED STUDENTS PROGRESS LIST

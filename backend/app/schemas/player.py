@@ -19,7 +19,12 @@ class PlayerLectureDetail(BaseModel):
     section_id: int
     title: str
     content_type: str
+    video_source_type: str = "YOUTUBE"
     youtube_video_id: Optional[str] = None
+    hls_playlist_url: Optional[str] = None
+    video_thumbnail_url: Optional[str] = None
+    video_status: str = "READY"
+    video_processing_progress: int = 100
     video_duration_seconds: int = 0
     article_body: Optional[str] = None
     resource_url: Optional[str] = None

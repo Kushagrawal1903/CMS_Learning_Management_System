@@ -22,6 +22,7 @@ import confetti from 'canvas-confetti';
 import { api } from '../api/client';
 import { EnrolledCoursePlayer, PlayerLecture } from '../types';
 import { YouTubePlayer } from '../components/YouTubePlayer';
+import { HLSPlayer } from '../components/HLSPlayer';
 import { QuizRunner } from '../components/QuizRunner';
 import { useAuth } from '../context/AuthContext';
 
@@ -209,15 +210,55 @@ export const LearnPlayer: React.FC = () => {
           {activeLecture ? (
             <div>
               {activeLecture.content_type === 'VIDEO' ? (
-                <YouTubePlayer
-                  key={activeLecture.id}
-                  lectureId={activeLecture.id}
-                  youtubeVideoId={activeLecture.youtube_video_id || ''}
-                  durationSeconds={activeLecture.video_duration_seconds}
-                  isCompleted={activeLecture.is_completed}
-                  initialWatchTime={activeLecture.watch_time_seconds}
-                  onCompleted={handleLectureCompleted}
-                />
+                activeLecture.video_source_type === 'LOCAL' || (activeLecture.hls_playlist_url && !activeLecture.youtube_video_id) ? (
+                  activeLecture.video_status === 'PROCESSING' ? (
+                    <div className="w-full aspect-video bg-slate-900 border border-slate-800 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                      <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+                      <h4 className="text-white font-semibold text-sm">Video is Transcoding on Campus Server</h4>
+                      <p className="text-slate-400 text-xs max-w-sm">
+                        This lecture is currently being converted to adaptive HLS multi-bitrate streams ({activeLecture.video_processing_progress || 10}%).
+                      </p>
+                      <button 
+                        onClick={fetchPlayerData} 
+                        className="px-3 py-1.5 bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-xs font-medium rounded-lg text-indigo-200 transition"
+                      >
+                        Refresh Transcoding Status
+                      </button>
+                    </div>
+                  ) : (
+                    <HLSPlayer
+                      key={activeLecture.id}
+                      src={activeLecture.hls_playlist_url || ''}
+                      poster={activeLecture.video_thumbnail_url}
+                      initialTime={activeLecture.watch_time_seconds}
+                      title={activeLecture.title}
+                      onProgress={(cur, dur, isDone) => {
+                        api.post('/player/progress', {
+                          lecture_id: activeLecture.id,
+                          watch_time_seconds: cur,
+                          is_completed: isDone
+                        }).catch(() => {});
+                      }}
+                      onEnded={() => {
+                        api.post('/player/progress', {
+                          lecture_id: activeLecture.id,
+                          watch_time_seconds: activeLecture.video_duration_seconds || 100,
+                          is_completed: true
+                        }).then(() => handleLectureCompleted()).catch(() => {});
+                      }}
+                    />
+                  )
+                ) : (
+                  <YouTubePlayer
+                    key={activeLecture.id}
+                    lectureId={activeLecture.id}
+                    youtubeVideoId={activeLecture.youtube_video_id || ''}
+                    durationSeconds={activeLecture.video_duration_seconds}
+                    isCompleted={activeLecture.is_completed}
+                    initialWatchTime={activeLecture.watch_time_seconds}
+                    onCompleted={handleLectureCompleted}
+                  />
+                )
               ) : activeLecture.content_type === 'QUIZ' ? (
                 <div className="py-4">
                   <QuizRunner

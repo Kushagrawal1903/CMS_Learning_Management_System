@@ -3,7 +3,12 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+
 from app.core.config import settings
+from app.core.database import engine
 from app.api.v1.auth import router as auth_router
 from app.api.v1.courses import router as courses_router
 from app.api.v1.player import router as player_router
@@ -17,11 +22,19 @@ logger = logging.getLogger("campus_active_lms")
 
 app = FastAPI(
     title="Campus Active Learning Management System API",
-    description="Institutional Udemy-style LMS with PayU monetization, YouTube progress tracking, quizzes, and automated verifiable certificates.",
+    description="Institutional Udemy-style LMS with PayU monetization, YouTube & HLS campus video streaming, quizzes, and verifiable certificates.",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc"
 )
+
+# Static media mount for HLS video segments and thumbnails
+media_dir = Path(__file__).resolve().parent.parent / "media"
+media_dir.mkdir(parents=True, exist_ok=True)
+(media_dir / "hls" / "lectures").mkdir(parents=True, exist_ok=True)
+(media_dir / "thumbnails" / "lectures").mkdir(parents=True, exist_ok=True)
+(media_dir / "raw").mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=str(media_dir)), name="media")
 
 # CORS Configuration
 # Include wildcard/local network IP support so 172.16.10.89 and any device on the network works
@@ -45,6 +58,27 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.on_event("startup")
+async def on_startup():
+    """Ensure database schema is up-to-date with new HLS video streaming columns."""
+    try:
+        async with engine.begin() as conn:
+            columns_to_add = [
+                ("video_source_type", "VARCHAR(20) DEFAULT 'YOUTUBE' NOT NULL"),
+                ("hls_playlist_url", "VARCHAR(500) NULL"),
+                ("video_thumbnail_url", "VARCHAR(500) NULL"),
+                ("video_status", "VARCHAR(20) DEFAULT 'READY' NOT NULL"),
+                ("video_processing_progress", "INT DEFAULT 100 NOT NULL"),
+            ]
+            for col_name, col_def in columns_to_add:
+                try:
+                    await conn.execute(text(f"ALTER TABLE lectures ADD COLUMN {col_name} {col_def}"))
+                    logger.info(f"[*] Migrated column {col_name} to lectures table")
+                except Exception:
+                    pass # Column already exists
+    except Exception as e:
+        logger.warning(f"Note on database column migration: {e}")
 
 # Register API Routers
 app.include_router(auth_router, prefix="/api/v1")

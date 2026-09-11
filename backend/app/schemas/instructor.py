@@ -48,7 +48,10 @@ class SectionUpdateRequest(BaseModel):
 class LectureCreateRequest(BaseModel):
     title: str = Field(..., min_length=2)
     content_type: str = "VIDEO"
+    video_source_type: Optional[str] = "YOUTUBE"
     youtube_video_id: Optional[str] = None
+    hls_playlist_url: Optional[str] = None
+    video_thumbnail_url: Optional[str] = None
     video_duration_seconds: Optional[int] = 0
     article_body: Optional[str] = None
     resource_url: Optional[str] = None
@@ -58,12 +61,29 @@ class LectureCreateRequest(BaseModel):
 class LectureUpdateRequest(BaseModel):
     title: Optional[str] = None
     content_type: Optional[str] = None
+    video_source_type: Optional[str] = None
     youtube_video_id: Optional[str] = None
+    hls_playlist_url: Optional[str] = None
+    video_thumbnail_url: Optional[str] = None
+    video_status: Optional[str] = None
     video_duration_seconds: Optional[int] = None
     article_body: Optional[str] = None
     resource_url: Optional[str] = None
     is_previewable: Optional[bool] = None
     sort_order: Optional[int] = None
+
+class VideoUploadResponse(BaseModel):
+    lecture_id: int
+    video_status: str
+    message: str
+
+class VideoStatusResponse(BaseModel):
+    lecture_id: int
+    video_status: str
+    video_processing_progress: int
+    hls_playlist_url: Optional[str] = None
+    video_thumbnail_url: Optional[str] = None
+    video_duration_seconds: int = 0
 
 class QuizQuestionCreate(BaseModel):
     question_text: str
@@ -87,7 +107,12 @@ class InstructorLectureDetail(BaseModel):
     section_id: int
     title: str
     content_type: str
+    video_source_type: str = "YOUTUBE"
     youtube_video_id: Optional[str] = None
+    hls_playlist_url: Optional[str] = None
+    video_thumbnail_url: Optional[str] = None
+    video_status: str = "READY"
+    video_processing_progress: int = 100
     video_duration_seconds: int = 0
     article_body: Optional[str] = None
     resource_url: Optional[str] = None
