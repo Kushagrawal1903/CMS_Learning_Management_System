@@ -9,7 +9,6 @@ import {
   LogOut, 
   Layers, 
   ChevronDown, 
-  ExternalLink,
   Sparkles,
   PlusCircle
 } from 'lucide-react';
@@ -26,13 +25,6 @@ export const Navbar: React.FC = () => {
     if (searchQuery.trim()) {
       navigate(`/?q=${encodeURIComponent(searchQuery.trim())}`);
     }
-  };
-
-  const getErpUrl = () => {
-    if (typeof window !== 'undefined') {
-      return `http://${window.location.hostname}:3000`;
-    }
-    return 'http://localhost:3000';
   };
 
   return (
@@ -55,12 +47,6 @@ export const Navbar: React.FC = () => {
             <span>Get Certified</span>
             <span className="text-orange-400">&bull;</span>
             <span>Grow</span>
-            <a 
-              href={getErpUrl()} 
-              className="underline ml-2 font-bold text-[#C84B26] hover:text-[#993318] inline-flex items-center gap-0.5"
-            >
-              ERP Portal <ExternalLink className="h-2.5 w-2.5" />
-            </a>
           </div>
         </div>
       </div>

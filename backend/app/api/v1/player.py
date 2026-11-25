@@ -15,6 +15,7 @@ from app.models.lecture import Lecture
 from app.models.quiz import Quiz
 from app.models.enrollment import Enrollment, LectureProgress
 from app.models.certificate import Certificate
+from app.models.interactive import LectureInteraction, LectureStudentResponse
 from app.schemas.player import (
     EnrolledCoursePlayerResponse,
     PlayerSectionDetail,
@@ -206,13 +207,42 @@ async def update_lecture_progress(
     )
     progress_rec = prog_res.scalars().first()
 
-    should_mark_complete = payload.is_completed
-    # If video watched >= 80% duration
-    if not should_mark_complete and lecture.video_duration_seconds > 0:
-        if payload.watch_time_seconds >= int(lecture.video_duration_seconds * 0.8):
-            should_mark_complete = True
+    watch_sec = payload.watch_time_seconds or 0
+    if progress_rec:
+        watch_sec = max(progress_rec.watch_time_seconds, watch_sec)
+
+    dur_sec = lecture.video_duration_seconds or 0
+    threshold_sec = lecture.attendance_threshold_seconds or int(dur_sec * 0.8)
+    watch_time_met = (dur_sec == 0) or (watch_sec >= threshold_sec)
+
+    # Check required interactions
+    req_q = select(LectureInteraction.id).where(
+        LectureInteraction.lecture_id == payload.lecture_id,
+        LectureInteraction.is_required == True,
+        LectureInteraction.status == "active"
+    )
+    req_res = await db.execute(req_q)
+    req_ids = set(req_res.scalars().all())
+
+    checkpoints_met = True
+    if req_ids:
+        resp_q = select(LectureStudentResponse.interaction_id).where(
+            LectureStudentResponse.lecture_id == payload.lecture_id,
+            LectureStudentResponse.user_id == current_user.id,
+            LectureStudentResponse.interaction_id.in_(req_ids)
+        )
+        resp_res = await db.execute(resp_q)
+        answered_ids = set(resp_res.scalars().all())
+        if not req_ids.issubset(answered_ids):
+            checkpoints_met = False
+
+    should_mark_complete = False
+    if lecture.content_type == "VIDEO":
+        should_mark_complete = watch_time_met and checkpoints_met
     elif lecture.content_type == "ARTICLE":
         should_mark_complete = True
+    elif lecture.content_type == "QUIZ":
+        should_mark_complete = bool(payload.is_completed)
 
     if not progress_rec:
         progress_rec = LectureProgress(

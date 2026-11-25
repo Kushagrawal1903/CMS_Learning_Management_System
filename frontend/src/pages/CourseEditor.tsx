@@ -739,6 +739,16 @@ export const CourseEditor: React.FC = () => {
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
+                              {lec.content_type === 'VIDEO' && (
+                                <Link
+                                  to={`/instructor/courses/${course.id}/lectures/${lec.id}/studio`}
+                                  className="px-3 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 shadow-2xs mr-1"
+                                  title="Open Timeline Interaction Studio & AI Checkpoints"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5 text-purple-600" />
+                                  <span>Interactive Studio</span>
+                                </Link>
+                              )}
                               <button
                                 onClick={() => openEditLectureModal(lec)}
                                 className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors"
@@ -991,7 +1001,7 @@ export const CourseEditor: React.FC = () => {
                         <td className="p-4">
                           {s.is_college_student ? (
                             <span className="inline-block text-[10px] font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                              🎓 College Student ({s.college_enrollment_no || 'ERP'})
+                              🎓 Campus Student ({s.college_enrollment_no || 'Enrolled'})
                             </span>
                           ) : (
                             <span className="inline-block text-[10px] font-extrabold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">

@@ -8,7 +8,7 @@ class Order(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     order_no = Column(String(50), unique=True, nullable=False, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
-    course_id = Column(Integer, ForeignKey("courses.id", ondelete="RESTRICT"), nullable=False)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False)
     amount = Column(Numeric(10, 2), nullable=False)
     currency = Column(String(10), default="INR", nullable=False)
     coupon_code = Column(String(50), nullable=True)

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Award, Download, ExternalLink, CheckCircle2, ShieldCheck, Sparkles, Share2 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, getApiBaseUrl } from '../api/client';
 import { Certificate } from '../types';
 import { useAuth } from '../context/AuthContext';
 
@@ -32,10 +32,7 @@ export const Certificates: React.FC = () => {
   };
 
   const getDownloadUrl = (hash: string) => {
-    if (typeof window !== 'undefined') {
-      return `http://${window.location.hostname}:8002/api/v1/certificates/${hash}/download`;
-    }
-    return `http://localhost:8002/api/v1/certificates/${hash}/download`;
+    return `${getApiBaseUrl()}/certificates/${hash}/download`;
   };
 
   if (loading) {

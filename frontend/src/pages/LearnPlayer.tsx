@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { 
   Play, 
@@ -16,15 +16,22 @@ import {
   MessageSquare,
   Download,
   Menu,
-  X
+  X,
+  Bot,
+  KeyRound,
+  Sparkles as SparklesIcon
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../api/client';
 import { EnrolledCoursePlayer, PlayerLecture } from '../types';
-import { YouTubePlayer } from '../components/YouTubePlayer';
 import { HLSPlayer } from '../components/HLSPlayer';
 import { QuizRunner } from '../components/QuizRunner';
 import { useAuth } from '../context/AuthContext';
+import { InteractiveVideoPlayer } from '../components/learning/InteractiveVideoPlayer';
+import { AiDoubtDrawer } from '../components/learning/AiDoubtDrawer';
+import { AiKeyModal } from '../components/learning/AiKeyModal';
+import { UserAiKeyStatus, getUserAiKey } from '../services/aiKeyApi';
+import { getInteractiveLecture, InteractiveLectureResponse, InteractiveLesson } from '../services/interactiveApi';
 
 export const LearnPlayer: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
@@ -35,10 +42,28 @@ export const LearnPlayer: React.FC = () => {
   const [playerData, setPlayerData] = useState<EnrolledCoursePlayer | null>(null);
   const [activeLecture, setActiveLecture] = useState<PlayerLecture | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isCheckingKey, setIsCheckingKey] = useState(true);
   const [openSections, setOpenSections] = useState<Record<number, boolean>>({});
-  const [activeTab, setActiveTab] = useState<'overview' | 'notes' | 'qa'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'notes' | 'qa' | 'faqs'>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showQuizModal, setShowQuizModal] = useState(false);
+
+  // Interactive Learning State
+  const [interactiveData, setInteractiveData] = useState<InteractiveLectureResponse['data'] | null>(null);
+  const [currentVideoTimeMs, setCurrentVideoTimeMs] = useState(0);
+  const [isDoubtOpen, setIsDoubtOpen] = useState(false);
+  const [aiKeyStatus, setAiKeyStatus] = useState<UserAiKeyStatus | null>(null);
+  const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (activeLecture && activeLecture.content_type === 'VIDEO') {
+      getInteractiveLecture(activeLecture.id)
+        .then(res => setInteractiveData(res.data?.data || null))
+        .catch(err => console.warn('Could not load interactive lecture details', err));
+    } else {
+      setInteractiveData(null);
+    }
+  }, [activeLecture?.id]);
 
   useEffect(() => {
     if (!user) {
@@ -48,33 +73,56 @@ export const LearnPlayer: React.FC = () => {
     fetchPlayerData();
   }, [slug, user]);
 
-  const fetchPlayerData = async () => {
+  const fetchPlayerData = async (silent = false) => {
     try {
-      setLoading(true);
-      const res = await api.get(`/player/course/${slug}`);
-      const data: EnrolledCoursePlayer = res.data;
+      if (!silent) {
+        setLoading(true);
+        setIsCheckingKey(true);
+      }
+      const [playerRes, keyData] = await Promise.all([
+        api.get(`/player/course/${slug}`),
+        getUserAiKey().catch(() => null)
+      ]);
+
+      const data: EnrolledCoursePlayer = playerRes.data;
       setPlayerData(data);
+      if (keyData) {
+        setAiKeyStatus(keyData);
+      }
 
-      // Find initial active lecture
-      let initialLecture: PlayerLecture | null = null;
-      const initialOpen: Record<number, boolean> = {};
-
-      for (const section of data.sections) {
-        initialOpen[section.id] = true;
-        for (const lec of section.lectures) {
-          if (!initialLecture && (lec.id === data.current_lecture_id || !lec.is_completed)) {
-            initialLecture = lec;
+      // If active lecture is already set, update it in-place from fresh data
+      setActiveLecture(prev => {
+        if (!prev) {
+          let initialLecture: PlayerLecture | null = null;
+          for (const section of data.sections) {
+            for (const lec of section.lectures) {
+              if (!initialLecture && (lec.id === data.current_lecture_id || !lec.is_completed)) {
+                initialLecture = lec;
+              }
+            }
           }
+          if (!initialLecture && data.sections.length > 0 && data.sections[0].lectures.length > 0) {
+            initialLecture = data.sections[0].lectures[0];
+          }
+          return initialLecture;
         }
-      }
 
-      // Default to first lecture if all completed
-      if (!initialLecture && data.sections.length > 0 && data.sections[0].lectures.length > 0) {
-        initialLecture = data.sections[0].lectures[0];
-      }
+        // Keep current lecture selected, update progress fields
+        for (const section of data.sections) {
+          const found = section.lectures.find(l => l.id === prev.id);
+          if (found) return found;
+        }
+        return prev;
+      });
 
-      setOpenSections(initialOpen);
-      setActiveLecture(initialLecture);
+      // Expand all sections initially on first load
+      if (!silent) {
+        const initialOpen: Record<number, boolean> = {};
+        for (const section of data.sections) {
+          initialOpen[section.id] = true;
+        }
+        setOpenSections(initialOpen);
+      }
 
       // If user arrived from successful payment callback
       if (searchParams.get('payment') === 'success') {
@@ -87,7 +135,10 @@ export const LearnPlayer: React.FC = () => {
         navigate(`/course/${slug}`);
       }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+        setIsCheckingKey(false);
+      }
     }
   };
 
@@ -97,19 +148,79 @@ export const LearnPlayer: React.FC = () => {
   };
 
   const handleLectureCompleted = () => {
-    fetchPlayerData();
+    fetchPlayerData(true);
   };
 
   const toggleSection = (sectionId: number) => {
     setOpenSections((prev) => ({ ...prev, [sectionId]: !prev[sectionId] }));
   };
 
-  if (loading || !playerData) {
+  if (loading || isCheckingKey || !playerData) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
         <div className="text-center space-y-4">
           <BookOpen className="h-12 w-12 text-orange-500 mx-auto animate-pulse" />
           <p className="text-sm font-medium text-slate-400">Loading your learning studio...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------------------------
+  // BRIDGE GATEWAY:
+  // If personal Gemini key is not configured in database, act as a strict bridge:
+  // DO NOT mount video player or let anything play in the background!
+  // Show the Bridge Screen directly. Once verified, user transitions to lecture page.
+  // ---------------------------------------------------------------------------------
+  const hasValidAiKey = Boolean(aiKeyStatus?.is_set && aiKeyStatus?.is_valid);
+
+  if (!hasValidAiKey) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+        {/* Studio Top Header */}
+        <header className="h-16 bg-slate-900 border-b border-slate-800 px-4 sm:px-6 flex items-center justify-between z-30 shrink-0">
+          <div className="flex items-center gap-4">
+            <Link
+              to="/my-courses"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+              title="Return to My Courses"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+
+            <div>
+              <span className="text-[10px] font-bold text-orange-400 uppercase tracking-wider block">
+                Campus Active Learning Studio &bull; Key Verification Bridge
+              </span>
+              <h1 className="text-sm sm:text-base font-bold text-white truncate max-w-xs sm:max-w-md">
+                {playerData.title}
+              </h1>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate('/my-courses')}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back to Courses</span>
+          </button>
+        </header>
+
+        {/* Bridge Center Area - Mounts Key Card WITHOUT any video player behind it */}
+        <div className="flex-1 flex items-center justify-center p-4 sm:p-6 lg:p-8 overflow-y-auto">
+          <AiKeyModal
+            isOpen={true}
+            onClose={() => navigate('/my-courses')}
+            onKeyUpdated={(updated) => {
+              setAiKeyStatus(updated);
+            }}
+            mandatory={true}
+            isInline={true}
+            contextTitle={`Connect Gemini API Key to Start ${playerData.title}`}
+            contextSubtitle="Your personal Google Gemini API key is required to power intelligent video checkpoints, interactive questions, and AI tutor doubts. Once verified, you will be taken directly into the lecture."
+          />
         </div>
       </div>
     );
@@ -139,6 +250,42 @@ export const LearnPlayer: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-4">
+          {/* Gemini AI Key Status Pill */}
+          <button
+            type="button"
+            onClick={() => setIsKeyModalOpen(true)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs border transition-all shadow-xs cursor-pointer ${
+              aiKeyStatus?.is_set && aiKeyStatus?.is_valid
+                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20'
+                : 'bg-amber-500/10 text-amber-300 border-amber-500/30 hover:bg-amber-500/20 animate-pulse'
+            }`}
+            title="Manage personal Google Gemini API Key"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {aiKeyStatus?.is_set && aiKeyStatus?.is_valid
+                ? `Gemini Key: ${aiKeyStatus.masked_key || 'Active'}`
+                : 'Connect Gemini Key'}
+            </span>
+          </button>
+
+          {/* Ask AI Doubt Action */}
+          {activeLecture && activeLecture.content_type === 'VIDEO' && (
+            <button
+              onClick={() => {
+                if (!aiKeyStatus?.is_set || !aiKeyStatus?.is_valid) {
+                  setIsKeyModalOpen(true);
+                  return;
+                }
+                setIsDoubtOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-md transition-all shadow-purple-600/20 cursor-pointer"
+            >
+              <Bot className="h-4 w-4" />
+              <span className="hidden sm:inline">Ask AI Doubt</span>
+            </button>
+          )}
+
           {/* Progress Bar & Status */}
           <div className="hidden md:flex items-center gap-3">
             <div className="text-right">
@@ -210,54 +357,111 @@ export const LearnPlayer: React.FC = () => {
           {activeLecture ? (
             <div>
               {activeLecture.content_type === 'VIDEO' ? (
-                activeLecture.video_source_type === 'LOCAL' || (activeLecture.hls_playlist_url && !activeLecture.youtube_video_id) ? (
-                  activeLecture.video_status === 'PROCESSING' ? (
-                    <div className="w-full aspect-video bg-slate-900 border border-slate-800 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
-                      <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-                      <h4 className="text-white font-semibold text-sm">Video is Transcoding on Campus Server</h4>
-                      <p className="text-slate-400 text-xs max-w-sm">
-                        This lecture is currently being converted to adaptive HLS multi-bitrate streams ({activeLecture.video_processing_progress || 10}%).
-                      </p>
-                      <button 
-                        onClick={fetchPlayerData} 
-                        className="px-3 py-1.5 bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-xs font-medium rounded-lg text-indigo-200 transition"
-                      >
-                        Refresh Transcoding Status
-                      </button>
-                    </div>
-                  ) : (
-                    <HLSPlayer
-                      key={activeLecture.id}
-                      src={activeLecture.hls_playlist_url || ''}
-                      poster={activeLecture.video_thumbnail_url}
-                      initialTime={activeLecture.watch_time_seconds}
-                      title={activeLecture.title}
-                      onProgress={(cur, dur, isDone) => {
-                        api.post('/player/progress', {
-                          lecture_id: activeLecture.id,
-                          watch_time_seconds: cur,
-                          is_completed: isDone
-                        }).catch(() => {});
-                      }}
-                      onEnded={() => {
-                        api.post('/player/progress', {
-                          lecture_id: activeLecture.id,
-                          watch_time_seconds: activeLecture.video_duration_seconds || 100,
-                          is_completed: true
-                        }).then(() => handleLectureCompleted()).catch(() => {});
-                      }}
-                    />
-                  )
+                activeLecture.video_source_type === 'LOCAL' && activeLecture.video_status === 'PROCESSING' ? (
+                  <div className="w-full aspect-video bg-slate-900 border border-slate-800 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                    <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+                    <h4 className="text-white font-semibold text-sm">Video is Transcoding on Campus Server</h4>
+                    <p className="text-slate-400 text-xs max-w-sm">
+                      This lecture is currently being converted to adaptive HLS multi-bitrate streams ({activeLecture.video_processing_progress || 10}%).
+                    </p>
+                    <button 
+                      onClick={() => fetchPlayerData()} 
+                      className="px-3 py-1.5 bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-xs font-medium rounded-lg text-indigo-200 transition"
+                    >
+                      Refresh Transcoding Status
+                    </button>
+                  </div>
                 ) : (
-                  <YouTubePlayer
-                    key={activeLecture.id}
-                    lectureId={activeLecture.id}
-                    youtubeVideoId={activeLecture.youtube_video_id || ''}
-                    durationSeconds={activeLecture.video_duration_seconds}
-                    isCompleted={activeLecture.is_completed}
-                    initialWatchTime={activeLecture.watch_time_seconds}
-                    onCompleted={handleLectureCompleted}
-                  />
+                  (() => {
+                    const cleanVideoUrl = activeLecture.youtube_video_id
+                      ? (activeLecture.youtube_video_id.startsWith('http://') || activeLecture.youtube_video_id.startsWith('https://')
+                          ? activeLecture.youtube_video_id
+                          : `https://www.youtube.com/watch?v=${activeLecture.youtube_video_id}`)
+                      : (activeLecture.hls_playlist_url || '');
+
+                    const effectiveLesson: InteractiveLesson = {
+                      id: activeLecture.id,
+                      title: activeLecture.title,
+                      content_type: activeLecture.content_type,
+                      video_source_type: activeLecture.video_source_type || (activeLecture.youtube_video_id ? 'YOUTUBE' : 'LOCAL'),
+                      video_url: cleanVideoUrl,
+                      youtube_video_id: activeLecture.youtube_video_id,
+                      hls_playlist_url: activeLecture.hls_playlist_url,
+                      duration_seconds: activeLecture.video_duration_seconds || 0,
+                      thumbnail_url: activeLecture.video_thumbnail_url,
+                      course_title: playerData?.title,
+                      course_slug: playerData?.slug,
+                      subject_name: playerData?.title,
+                      show_checkpoints_to_students: interactiveData?.lesson?.show_checkpoints_to_students ?? false,
+                      randomize_pool: interactiveData?.lesson?.randomize_pool ?? false,
+                      questions_per_student: interactiveData?.lesson?.questions_per_student ?? 1,
+                      allow_ai_doubt: interactiveData?.lesson?.allow_ai_doubt ?? true,
+                      allow_comments: interactiveData?.lesson?.allow_comments ?? true,
+                      enable_attendance: interactiveData?.lesson?.enable_attendance ?? false,
+                      attendance_threshold_seconds: interactiveData?.lesson?.attendance_threshold_seconds ?? 0,
+                      my_watch_time_seconds: activeLecture.watch_time_seconds || 0,
+                      my_is_completed: activeLecture.is_completed || false,
+                      ...interactiveData?.lesson,
+                    };
+
+                    return (
+                      <InteractiveVideoPlayer
+                        key={activeLecture.id}
+                        lesson={effectiveLesson}
+                        interactions={interactiveData?.interactions || []}
+                        initialPositionMs={(activeLecture.watch_time_seconds || 0) * 1000}
+                        isStudentView={true}
+                        onTimeUpdate={(ms) => setCurrentVideoTimeMs(ms)}
+                        onProgressUpdate={(pct, isDone) => {
+                          api.post('/player/progress', {
+                            lecture_id: activeLecture.id,
+                            watch_time_seconds: Math.floor(currentVideoTimeMs / 1000),
+                            is_completed: isDone
+                          }).then(res => {
+                            if (res.data?.is_completed && !activeLecture.is_completed) {
+                              handleLectureCompleted();
+                            }
+                          }).catch(() => {});
+                        }}
+                        onInteractionCompleted={(interactionId, isCorrect, score) => {
+                          // 1. Optimistically update interactiveData in state
+                          setInteractiveData(prev => {
+                            if (!prev) return prev;
+                            return {
+                              ...prev,
+                              interactions: prev.interactions.map(inter => {
+                                if (inter.id === interactionId) {
+                                  return {
+                                    ...inter,
+                                    student_response: {
+                                      response: { selected_option: null },
+                                      is_correct: isCorrect,
+                                      score: score
+                                    }
+                                  };
+                                }
+                                return inter;
+                              })
+                            };
+                          });
+
+                          // 2. Silently refresh interactive lecture details from backend
+                          if (activeLecture?.id) {
+                            getInteractiveLecture(activeLecture.id)
+                              .then(res => {
+                                if (res.data?.data) {
+                                  setInteractiveData(res.data.data);
+                                }
+                              })
+                              .catch(() => {});
+                          }
+
+                          // 3. Silently update course progress / TOC in background without unmounting video
+                          fetchPlayerData(true);
+                        }}
+                      />
+                    );
+                  })()
                 )
               ) : activeLecture.content_type === 'QUIZ' ? (
                 <div className="py-4">
@@ -320,6 +524,19 @@ export const LearnPlayer: React.FC = () => {
                 >
                   Q&A Discussion
                 </button>
+                {interactiveData && interactiveData.faqs.length > 0 && (
+                  <button
+                    onClick={() => setActiveTab('faqs')}
+                    className={`text-xs font-bold pb-2 transition-colors flex items-center gap-1.5 ${
+                      activeTab === 'faqs'
+                        ? 'text-orange-400 border-b-2 border-orange-400'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                    <span>Lecture FAQs ({interactiveData.faqs.length})</span>
+                  </button>
+                )}
               </div>
 
               {activeTab === 'overview' && (
@@ -351,7 +568,32 @@ export const LearnPlayer: React.FC = () => {
                   />
                 </div>
               )}
+
+              {activeTab === 'faqs' && interactiveData && (
+                <div className="space-y-3 text-xs">
+                  <h3 className="font-bold text-white text-sm">Frequently Asked Questions</h3>
+                  <div className="space-y-2">
+                    {interactiveData.faqs.map((faq) => (
+                      <div key={faq.id} className="p-3.5 bg-slate-950 border border-slate-800 rounded-xl space-y-1">
+                        <h4 className="text-xs font-bold text-orange-400">{faq.question}</h4>
+                        <p className="text-xs text-slate-300 leading-relaxed">{faq.answer}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
+          )}
+
+          {/* AI Doubt Drawer */}
+          {activeLecture && isDoubtOpen && (
+            <AiDoubtDrawer
+              lectureId={activeLecture.id}
+              currentTimestampMs={currentVideoTimeMs}
+              isOpen={isDoubtOpen}
+              onClose={() => setIsDoubtOpen(false)}
+              onJumpToTimestamp={() => {}}
+            />
           )}
 
         </div>
@@ -441,8 +683,19 @@ export const LearnPlayer: React.FC = () => {
             })}
           </div>
         </aside>
-
       </div>
+
+      {/* Manual / Auto Key Modal Launcher */}
+      <AiKeyModal
+        isOpen={isKeyModalOpen}
+        onClose={() => setIsKeyModalOpen(false)}
+        onKeyUpdated={(updated) => {
+          setAiKeyStatus(updated);
+          if (updated?.is_set && updated?.is_valid) {
+            setIsKeyModalOpen(false);
+          }
+        }}
+      />
     </div>
   );
 };

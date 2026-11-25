@@ -12,7 +12,7 @@ import {
   Sparkles,
   User
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, getApiBaseUrl } from '../api/client';
 import { PublicCertificateVerify } from '../types';
 
 export const VerifyCertificate: React.FC = () => {
@@ -39,10 +39,7 @@ export const VerifyCertificate: React.FC = () => {
   };
 
   const getDownloadUrl = () => {
-    if (typeof window !== 'undefined') {
-      return `http://${window.location.hostname}:8002/api/v1/certificates/${hash}/download`;
-    }
-    return `http://localhost:8002/api/v1/certificates/${hash}/download`;
+    return `${getApiBaseUrl()}/certificates/${hash}/download`;
   };
 
   if (loading) {

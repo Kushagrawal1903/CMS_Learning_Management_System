@@ -16,6 +16,8 @@ from app.api.v1.quizzes import router as quizzes_router
 from app.api.v1.payments import router as payments_router
 from app.api.v1.certificates import router as certificates_router
 from app.api.v1.instructor import router as instructor_router
+from app.api.v1.interactive import router as interactive_router
+from app.api.v1.user_ai_key import router as user_ai_key_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("campus_active_lms")
@@ -88,6 +90,8 @@ app.include_router(quizzes_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(certificates_router, prefix="/api/v1")
 app.include_router(instructor_router, prefix="/api/v1")
+app.include_router(interactive_router, prefix="/api/v1")
+app.include_router(user_ai_key_router, prefix="/api/v1")
 
 @app.get("/health", tags=["System"])
 async def health_check():

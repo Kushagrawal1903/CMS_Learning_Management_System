@@ -32,7 +32,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
-  const progressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // States
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -46,7 +46,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [showControls, setShowControls] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [controlsTimeout, setControlsTimeout] = useState<NodeJS.Timeout | null>(null);
+  const [controlsTimeout, setControlsTimeout] = useState<ReturnType<typeof setTimeout> | null>(null);
 
   // Quality settings
   const [qualityLevels, setQualityLevels] = useState<QualityLevel[]>([]);

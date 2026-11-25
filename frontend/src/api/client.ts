@@ -1,12 +1,35 @@
 import axios from 'axios';
 
-// Dynamically resolve backend host based on current browser window location (localhost or 172.16.10.89)
-const getApiBaseUrl = () => {
+// Dynamically resolve backend API host based on environment and browser context
+export const getApiBaseUrl = () => {
+  if (import.meta.env.VITE_API_URL) {
+    return import.meta.env.VITE_API_URL;
+  }
   if (typeof window !== 'undefined') {
+    // If running in production on standard HTTPS/HTTP ports (e.g. cms3.ipsacademy.net), route via reverse-proxy /lms-api
+    if (!window.location.port || window.location.port === '80' || window.location.port === '443') {
+      return `${window.location.origin}/lms-api/v1`;
+    }
+    // Local development fallback to direct LMS backend port
     const hostname = window.location.hostname;
     return `http://${hostname}:8002/api/v1`;
   }
   return 'http://localhost:8002/api/v1';
+};
+
+// Dynamically resolve media root for uploaded videos / assets
+export const getMediaBaseUrl = () => {
+  if (import.meta.env.VITE_MEDIA_URL) {
+    return import.meta.env.VITE_MEDIA_URL;
+  }
+  if (typeof window !== 'undefined') {
+    if (!window.location.port || window.location.port === '80' || window.location.port === '443') {
+      return `${window.location.origin}/lms-media`;
+    }
+    const hostname = window.location.hostname;
+    return `http://${hostname}:8002`;
+  }
+  return 'http://localhost:8002';
 };
 
 export const api = axios.create({
@@ -32,10 +55,11 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
       // Don't auto-redirect if checking status on public pages
       const path = window.location.pathname;
-      if (path.startsWith('/learn') || path.startsWith('/my-courses') || path.startsWith('/instructor')) {
+      const appBase = (import.meta.env.BASE_URL || '/lms').replace(/\/$/, '');
+      if (path.includes('/learn') || path.includes('/my-courses') || path.includes('/instructor')) {
         localStorage.removeItem('lms_access_token');
         localStorage.removeItem('lms_user');
-        window.location.href = `/login?redirect=${encodeURIComponent(path)}`;
+        window.location.href = `${appBase}/login?redirect=${encodeURIComponent(path)}`;
       }
     }
     return Promise.reject(error);

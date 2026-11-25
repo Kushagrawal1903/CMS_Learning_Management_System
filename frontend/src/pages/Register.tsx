@@ -29,7 +29,7 @@ export const Register: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+    <div className="min-h-[calc(100vh-140px)] bg-slate-50 flex items-center justify-center p-4 py-12">
       <div className="bg-white rounded-3xl p-8 sm:p-10 max-w-md w-full shadow-2xl border border-slate-200/80">
         
         {/* Header */}

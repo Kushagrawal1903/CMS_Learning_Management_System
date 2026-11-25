@@ -17,28 +17,35 @@ import { Login } from './pages/Login';
 import { Register } from './pages/Register';
 import { InstructorStudio } from './pages/InstructorStudio';
 import { CourseEditor } from './pages/CourseEditor';
+import { FacultyInteractiveStudio } from './pages/FacultyInteractiveStudio';
 
 const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const isPlayerView = location.pathname.startsWith('/learn/');
   const isVerifyView = location.pathname.startsWith('/verify/');
-  const isAuthView = location.pathname === '/login' || location.pathname === '/register' || location.pathname === '/sso-redirect';
+  const isSsoView = location.pathname === '/sso-redirect';
+  const isAuthView = location.pathname === '/login' || location.pathname === '/register';
 
-  const hideNavAndFooter = isPlayerView || isVerifyView || isAuthView;
+  // Only hide navbar on the immersive full-screen student learn player and SSO redirect
+  const hideNavbar = isPlayerView || isSsoView;
+  // Hide footer on full-screen player, verification, SSO, and auth screens
+  const hideFooter = isPlayerView || isVerifyView || isSsoView || isAuthView;
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50">
-      {!hideNavAndFooter && <Navbar />}
+      {!hideNavbar && <Navbar />}
       <main className="flex-1">{children}</main>
-      {!hideNavAndFooter && <Footer />}
+      {!hideFooter && <Footer />}
     </div>
   );
 };
 
 export default function App() {
+  const basename = (import.meta.env.BASE_URL || '/lms').replace(/\/$/, '');
+
   return (
     <AuthProvider>
-      <Router>
+      <Router basename={basename}>
         <AppLayout>
           <Routes>
             <Route path="/" element={<Home />} />
@@ -53,6 +60,7 @@ export default function App() {
             <Route path="/register" element={<Register />} />
             <Route path="/instructor" element={<InstructorStudio />} />
             <Route path="/instructor/courses/:courseId/edit" element={<CourseEditor />} />
+            <Route path="/instructor/courses/:courseId/lectures/:lectureId/studio" element={<FacultyInteractiveStudio />} />
           </Routes>
         </AppLayout>
       </Router>

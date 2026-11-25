@@ -33,6 +33,6 @@ class Course(Base):
     sections = relationship("CourseSection", back_populates="course", cascade="all, delete-orphan", order_by="CourseSection.sort_order")
     quizzes = relationship("Quiz", back_populates="course", cascade="all, delete-orphan")
     enrollments = relationship("Enrollment", back_populates="course", cascade="all, delete-orphan")
-    orders = relationship("Order", back_populates="course")
+    orders = relationship("Order", back_populates="course", cascade="all, delete-orphan")
     certificates = relationship("Certificate", back_populates="course", cascade="all, delete-orphan")
     reviews = relationship("Review", back_populates="course", cascade="all, delete-orphan")

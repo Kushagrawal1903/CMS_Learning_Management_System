@@ -7,6 +7,14 @@ from app.models.quiz import Quiz, QuizQuestion, QuizOption
 from app.models.order import Order
 from app.models.enrollment import Enrollment, LectureProgress, QuizAttempt
 from app.models.certificate import Certificate, Review
+from app.models.interactive import (
+    LectureInteraction,
+    LectureStudentResponse,
+    LectureTranscript,
+    LectureTranscriptChunk,
+    LectureAiDoubt,
+    LectureFaq
+)
 
 __all__ = [
     "User",
@@ -22,5 +30,11 @@ __all__ = [
     "LectureProgress",
     "QuizAttempt",
     "Certificate",
-    "Review"
+    "Review",
+    "LectureInteraction",
+    "LectureStudentResponse",
+    "LectureTranscript",
+    "LectureTranscriptChunk",
+    "LectureAiDoubt",
+    "LectureFaq"
 ]

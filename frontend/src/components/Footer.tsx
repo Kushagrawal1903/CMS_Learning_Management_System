@@ -1,14 +1,8 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { GraduationCap, ShieldCheck, Award, Heart, ExternalLink } from 'lucide-react';
+import { GraduationCap, ShieldCheck, Award, Heart } from 'lucide-react';
 
 export const Footer: React.FC = () => {
-  const getErpUrl = () => {
-    if (typeof window !== 'undefined') {
-      return `http://${window.location.hostname}:3000`;
-    }
-    return 'http://localhost:3000';
-  };
 
   return (
     <footer className="bg-white text-slate-600 border-t border-slate-200 pt-14 pb-8 mt-20">
@@ -52,14 +46,7 @@ export const Footer: React.FC = () => {
               <li><Link to="/my-courses" className="hover:text-[#993318] transition-colors">Student Dashboard</Link></li>
               <li><Link to="/certificates" className="hover:text-[#993318] transition-colors">Certificate Verification</Link></li>
               <li><Link to="/instructor" className="hover:text-[#993318] transition-colors">Instructor Studio</Link></li>
-              <li>
-                <a 
-                  href={getErpUrl()} 
-                  className="text-[#993318] hover:text-[#822912] flex items-center gap-1 transition-colors font-bold"
-                >
-                  College ERP Portal <ExternalLink className="h-3 w-3" />
-                </a>
-              </li>
+              <li><Link to="/?catalog=all" className="hover:text-[#993318] transition-colors font-medium">Explore All Courses</Link></li>
             </ul>
           </div>
         </div>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { GraduationCap, Lock, Mail, Loader2, ArrowRight, ExternalLink } from 'lucide-react';
+import { GraduationCap, Lock, Mail, Loader2, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export const Login: React.FC = () => {
@@ -29,15 +29,8 @@ export const Login: React.FC = () => {
     }
   };
 
-  const getErpUrl = () => {
-    if (typeof window !== 'undefined') {
-      return `http://${window.location.hostname}:3000`;
-    }
-    return 'http://localhost:3000';
-  };
-
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+    <div className="min-h-[calc(100vh-140px)] bg-slate-50 flex items-center justify-center p-4 py-12">
       <div className="bg-white rounded-3xl p-8 sm:p-10 max-w-md w-full shadow-2xl border border-slate-200/80">
         
         {/* Brand Header */}
@@ -105,23 +98,14 @@ export const Login: React.FC = () => {
           <p>Instructor: <code>ananya.singh@campusactive.edu</code> / <code>password123</code></p>
         </div>
 
-        {/* ERP Bridge & Register Links */}
-        <div className="mt-6 pt-6 border-t border-slate-100 text-center space-y-3">
+        {/* Register Link */}
+        <div className="mt-6 pt-6 border-t border-slate-100 text-center">
           <p className="text-xs text-slate-500">
             Don't have an account?{' '}
             <Link to="/register" className="font-bold text-[#993318] hover:underline">
               Join for free
             </Link>
           </p>
-
-          <a
-            href={getErpUrl()}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors"
-          >
-            <GraduationCap className="h-4 w-4 text-[#993318]" />
-            <span>Are you a university student? Login via ERP</span>
-            <ExternalLink className="h-3 w-3" />
-          </a>
         </div>
 
       </div>

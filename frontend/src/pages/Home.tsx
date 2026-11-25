@@ -9,7 +9,6 @@ import {
   Users, 
   GraduationCap, 
   CheckCircle2, 
-  ExternalLink,
   ArrowRight,
   TrendingUp,
   BrainCircuit,
@@ -20,10 +19,10 @@ import {
   Play,
   Clock,
   Check,
-  BarChart3,
-  X
+  BarChart3
 } from 'lucide-react';
 import { api } from '../api/client';
+import heroStudentImg from '../assets/hero-student.png';
 import { CourseCard as CourseCardType, Category } from '../types';
 import { CourseCard } from '../components/CourseCard';
 import { useAuth } from '../context/AuthContext';
@@ -38,7 +37,6 @@ export const Home: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>(searchParams.get('category') || '');
   const [searchQuery, setSearchQuery] = useState<string>(searchParams.get('q') || '');
   const [selectedLevel, setSelectedLevel] = useState<string>('ALL');
-  const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
 
   useEffect(() => {
     fetchInitialData();
@@ -87,13 +85,6 @@ export const Home: React.FC = () => {
         document.getElementById('all-courses')?.scrollIntoView({ behavior: 'smooth' });
       }, 50);
     }
-  };
-
-  const getErpUrl = () => {
-    if (typeof window !== 'undefined') {
-      return `http://${window.location.hostname}:3000`;
-    }
-    return 'http://localhost:3000';
   };
 
   // Mock featured fallback courses if list is short
@@ -197,46 +188,6 @@ export const Home: React.FC = () => {
                     <span>Explore Courses</span>
                     <ArrowRight className="h-4 w-4" />
                   </a>
-
-                  <button
-                    onClick={() => setIsVideoModalOpen(true)}
-                    className="px-5 py-3.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300/80 rounded-xl text-sm font-bold shadow-xs flex items-center gap-2 transition-colors active:scale-95"
-                  >
-                    <div className="h-5 w-5 rounded-full bg-slate-900 text-white flex items-center justify-center">
-                      <Play className="h-2.5 w-2.5 fill-white ml-0.5" />
-                    </div>
-                    <span>Watch Video</span>
-                  </button>
-                </div>
-
-                {/* College Student Pass Hero Feature Banner */}
-                <div className="pt-6 border-t border-slate-200/80">
-                  <div className="bg-gradient-to-r from-[#FFF5F0] via-[#FAF1E8] to-[#FFF8F5] border border-orange-200/90 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5 shadow-xs">
-                    <div className="flex items-center gap-3">
-                      <div className="h-10 w-10 rounded-xl bg-[#C84B26] text-white flex items-center justify-center shrink-0 shadow-xs">
-                        <GraduationCap className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-black text-slate-900">College Student Pass</span>
-                          <span className="bg-[#FFD54F] text-amber-950 font-black text-[9px] px-2 py-0.5 rounded-full uppercase tracking-wider">
-                            100% Free
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-600 font-medium mt-0.5">
-                          Enrolled university students unlock all masterclasses, coding labs & certificates via ERP SSO.
-                        </p>
-                      </div>
-                    </div>
-
-                    <a
-                      href={getErpUrl()}
-                      className="px-4 py-2 bg-[#C84B26] hover:bg-[#b03d1b] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs shrink-0 transition-all hover:scale-105 active:scale-95"
-                    >
-                      <span>Login</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </div>
                 </div>
 
               </div>
@@ -247,7 +198,7 @@ export const Home: React.FC = () => {
                   
                   {/* The Exact User Artwork Graphic */}
                   <img
-                    src="/hero-student.png"
+                    src={heroStudentImg}
                     alt="Build Skills For What's Next - CampusActive"
                     className="w-full h-auto max-h-[460px] object-contain drop-shadow-md select-none relative z-10"
                   />
@@ -539,47 +490,6 @@ export const Home: React.FC = () => {
         </section>
 
       </div>
-
-      {/* Interactive Video Modal ("Watch Video") */}
-      {isVideoModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-5 max-w-2xl w-full shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="h-7 w-7 rounded-lg bg-orange-100 text-[#C84B26] flex items-center justify-center">
-                  <Play className="h-3.5 w-3.5 fill-[#C84B26]" />
-                </div>
-                <h3 className="font-black text-sm text-slate-900">CampusActive Skill Academy Tour</h3>
-              </div>
-              <button
-                onClick={() => setIsVideoModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="aspect-video w-full rounded-2xl overflow-hidden bg-slate-900">
-              <iframe
-                className="w-full h-full"
-                src="https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1"
-                title="Skill Academy Intro Video"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              ></iframe>
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button
-                onClick={() => setIsVideoModalOpen(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl"
-              >
-                Close Video
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
     </div>
   );

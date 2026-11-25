@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     INSTITUTION_CREST_TEXT: str = "Campus Active Academic Accreditation"
     CERTIFICATE_VERIFY_BASE_URL: str = "http://localhost:3002/verify"
 
+    # AI & LLM
+    GEMINI_API_KEY: str = "***REMOVED***"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+
     model_config = SettingsConfigDict(env_file=os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".env"), extra="ignore")
 
 settings = Settings()

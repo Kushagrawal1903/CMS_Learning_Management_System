@@ -31,6 +31,11 @@ class LectureProgress(Base):
     lecture_id = Column(Integer, ForeignKey("lectures.id", ondelete="CASCADE"), nullable=False)
     is_completed = Column(Boolean, default=False, nullable=False)
     watch_time_seconds = Column(Integer, default=0, nullable=False)
+    last_watched_ms = Column(Integer, default=0, nullable=False)
+    max_watched_ms = Column(Integer, default=0, nullable=False)
+    completion_percentage = Column(Numeric(5, 2), default=0.0, nullable=False)
+    total_quizzes_taken = Column(Integer, default=0, nullable=False)
+    total_quizzes_passed = Column(Integer, default=0, nullable=False)
     last_watched_at = Column(TIMESTAMP, server_default=func.now(), onupdate=func.now())
 
     enrollment = relationship("Enrollment", back_populates="lecture_progress")
