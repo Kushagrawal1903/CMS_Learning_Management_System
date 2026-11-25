@@ -87,7 +87,8 @@ export const Home: React.FC = () => {
     }
   };
 
-  // Mock featured fallback courses if list is short
+  // Mock featured fallback courses (commented out to show only TOC in Featured Courses)
+  /*
   const defaultFeatured = [
     {
       id: 101,
@@ -148,6 +149,21 @@ export const Home: React.FC = () => {
         price: c.discounted_price || c.price
       }))
     : defaultFeatured;
+  */
+
+  const featuredCoursesToDisplay = courses
+    .filter((c) => c.slug?.toLowerCase() === 'toc' || c.title?.trim().toLowerCase() === 'toc')
+    .map((c) => ({
+      id: c.id,
+      title: c.title,
+      slug: c.slug,
+      level: c.level === 'ALL' ? 'Beginner' : c.level.charAt(0) + c.level.slice(1).toLowerCase(),
+      hours: `${(c.total_lectures || 8) * 1.5}h`,
+      rating: c.rating_avg || 4.8,
+      thumbnail_url: c.thumbnail_url || 'https://images.unsplash.com/photo-1498050108023-c5249f4df085?w=600',
+      is_free: c.is_free,
+      price: c.discounted_price || c.price
+    }));
 
   return (
     <div className="min-h-screen bg-[#FDFBF7] flex flex-col justify-between">
@@ -219,7 +235,7 @@ export const Home: React.FC = () => {
 
             </div>
 
-            {/* Popular Categories Tabs in the lower part of Hero */}
+            {/* Popular Categories Tabs in the lower part of Hero (commented out)
             <div className="mt-10 pt-6 border-t border-orange-200/60">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3.5">
                 <div className="flex items-center gap-2">
@@ -240,7 +256,7 @@ export const Home: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                {/* Category 1: AI */}
+                Category 1: AI
                 <div 
                   onClick={() => handleCategoryClick('ai-machine-learning', true)}
                   className={`border rounded-2xl p-3.5 flex items-center gap-3 transition-all cursor-pointer group ${
@@ -260,7 +276,7 @@ export const Home: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Category 2: Full-Stack */}
+                Category 2: Full-Stack
                 <div 
                   onClick={() => handleCategoryClick('web-development', true)}
                   className={`border rounded-2xl p-3.5 flex items-center gap-3 transition-all cursor-pointer group ${
@@ -280,7 +296,7 @@ export const Home: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Category 3: Cloud & DevOps */}
+                Category 3: Cloud & DevOps
                 <div 
                   onClick={() => handleCategoryClick('cloud-devops', true)}
                   className={`border rounded-2xl p-3.5 flex items-center gap-3 transition-all cursor-pointer group ${
@@ -300,7 +316,7 @@ export const Home: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Category 4: Cybersecurity */}
+                Category 4: Cybersecurity
                 <div 
                   onClick={() => handleCategoryClick('cybersecurity', true)}
                   className={`border rounded-2xl p-3.5 flex items-center gap-3 transition-all cursor-pointer group ${
@@ -321,6 +337,7 @@ export const Home: React.FC = () => {
                 </div>
               </div>
             </div>
+            */}
 
           </div>
         </section>
@@ -342,6 +359,7 @@ export const Home: React.FC = () => {
                   Learn in-demand skills from industry experts
                 </p>
               </div>
+              {/* View All link commented out (all-courses section is hidden)
               <a
                 href="#all-courses"
                 className="text-xs font-bold text-[#C84B26] hover:text-[#993318] flex items-center gap-1 transition-colors"
@@ -349,6 +367,7 @@ export const Home: React.FC = () => {
                 <span>View All</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </a>
+              */}
             </div>
 
             {/* 4 Cards Full Width Grid */}
@@ -408,11 +427,12 @@ export const Home: React.FC = () => {
 
 
         {/* ========================================================================= */}
-        {/* FULL COURSE CATALOG WITH CATEGORY PILLS & SEARCH */}
+        {/* FULL COURSE CATALOG WITH CATEGORY PILLS & SEARCH (commented out) */}
         {/* ========================================================================= */}
+        {/*
         <section id="all-courses" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-20">
           
-          {/* Filter Bar */}
+          Filter Bar
           <div className="bg-white rounded-2xl p-3 sm:p-4 shadow-sm border border-slate-200/90 flex flex-col md:flex-row items-center justify-between gap-3 mb-8">
             <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto pb-1 md:pb-0 scrollbar-none">
               <button
@@ -457,7 +477,7 @@ export const Home: React.FC = () => {
             </div>
           </div>
 
-          {/* Grid */}
+          Grid
           {loading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 animate-pulse">
               {[1, 2, 3, 4].map((n) => (
@@ -488,6 +508,7 @@ export const Home: React.FC = () => {
             </div>
           )}
         </section>
+        */}
 
       </div>
 

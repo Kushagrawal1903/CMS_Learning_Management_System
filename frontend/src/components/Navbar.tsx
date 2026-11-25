@@ -29,7 +29,7 @@ export const Navbar: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
-      {/* Top Notification Strip */}
+      {/* Top Notification Strip (commented out)
       <div className="bg-[#FAF9F6] text-slate-600 text-[11px] font-medium py-1.5 px-4 border-b border-slate-100">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -50,6 +50,7 @@ export const Navbar: React.FC = () => {
           </div>
         </div>
       </div>
+      */}
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Logo & Brand */}
