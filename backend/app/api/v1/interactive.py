@@ -31,6 +31,7 @@ from app.schemas.interactive import (
     ProgressSyncRequest
 )
 from app.services.ai_gateway import ai_gateway
+from app.services.tts_service import synthesize_tutor_speech
 from app.services.sampling_engine import filter_and_sample_student_interactions
 from app.services.progress_service import (
     check_required_checkpoints_met,
@@ -489,6 +490,14 @@ async def ask_lecture_ai_doubt(
         voice_mode=bool(payload.voice_mode),
         language=payload.language or "en"
     )
+
+    if payload.voice_mode and ai_result.get("answer"):
+        tts_audio = await synthesize_tutor_speech(
+            ai_result["answer"],
+            language=ai_result.get("language") or payload.language or "en",
+        )
+        if tts_audio:
+            ai_result.update(tts_audio)
 
     # Log doubt query
     doubt_log = LectureAiDoubt(

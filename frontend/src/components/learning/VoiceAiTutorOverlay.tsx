@@ -44,6 +44,13 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
   const timerIntervalRef = useRef<any>(null);
   const silenceTimeoutRef = useRef<any>(null);
   const autoResumeTimeoutRef = useRef<any>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsAudioUrlRef = useRef<string | null>(null);
+  const isOpenRef = useRef<boolean>(isOpen);
+
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
 
   // Fetch credits
   const fetchCredits = useCallback(async () => {
@@ -64,6 +71,19 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
 
   // Stop all audio & media
   const stopAllAudio = useCallback(() => {
+    if (ttsAudioRef.current) {
+      try {
+        ttsAudioRef.current.onended = null;
+        ttsAudioRef.current.onerror = null;
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current.currentTime = 0;
+      } catch (e) {}
+      ttsAudioRef.current = null;
+    }
+    if (ttsAudioUrlRef.current) {
+      URL.revokeObjectURL(ttsAudioUrlRef.current);
+      ttsAudioUrlRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -239,7 +259,13 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
           if (onCreditsUpdated) onCreditsUpdated(doubtData.credits_remaining!);
         }
 
-        speakExplanation(answerText, doubtData.language);
+        if (!isOpenRef.current) return;
+        speakExplanation(
+          answerText,
+          doubtData.language,
+          doubtData.audio_base64,
+          doubtData.audio_mime
+        );
       }
     } catch (err: any) {
       console.error('Error querying voice AI tutor:', err);
@@ -248,7 +274,7 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
     }
   };
 
-  const speakExplanation = (textToSpeak: string, languageHint?: string) => {
+  const speakWithBrowserSynthesis = (textToSpeak: string, languageHint?: string) => {
     if (!('speechSynthesis' in window)) {
       handleFinishedAndResume();
       return;
@@ -306,6 +332,62 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
     };
 
     window.speechSynthesis.speak(utterance);
+  };
+
+  const speakExplanation = (
+    textToSpeak: string,
+    languageHint?: string,
+    audioBase64?: string,
+    audioMime?: string
+  ) => {
+    if (!isOpenRef.current) return;
+
+    if (audioBase64) {
+      try {
+        const binary = window.atob(audioBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: audioMime || 'audio/mpeg' });
+        const objectUrl = URL.createObjectURL(blob);
+        const audio = new Audio(objectUrl);
+
+        ttsAudioRef.current = audio;
+        ttsAudioUrlRef.current = objectUrl;
+        setState('SPEAKING');
+
+        const cleanupAudio = () => {
+          if (ttsAudioRef.current === audio) {
+            ttsAudioRef.current = null;
+          }
+          if (ttsAudioUrlRef.current === objectUrl) {
+            URL.revokeObjectURL(objectUrl);
+            ttsAudioUrlRef.current = null;
+          }
+        };
+
+        audio.onended = () => {
+          cleanupAudio();
+          handleFinishedAndResume();
+        };
+
+        audio.onerror = () => {
+          cleanupAudio();
+          speakWithBrowserSynthesis(textToSpeak, languageHint);
+        };
+
+        audio.play().catch(() => {
+          cleanupAudio();
+          speakWithBrowserSynthesis(textToSpeak, languageHint);
+        });
+        return;
+      } catch (err) {
+        console.warn('Failed to play backend TTS audio, falling back to browser TTS:', err);
+      }
+    }
+
+    speakWithBrowserSynthesis(textToSpeak, languageHint);
   };
 
   const handleToggleLanguage = () => {

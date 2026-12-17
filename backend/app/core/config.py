@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
+    # AI Tutor Voice (Edge Neural TTS - consistent Indian accent across all browsers/OS)
+    AI_TUTOR_TTS_ENABLED: bool = True
+    AI_TUTOR_VOICE_EN: str = "en-IN-NeerjaExpressiveNeural"
+    AI_TUTOR_VOICE_HI: str = "hi-IN-SwaraNeural"
+    AI_TUTOR_TTS_RATE: str = "+0%"
+
     model_config = SettingsConfigDict(env_file=os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".env"), extra="ignore")
 
 settings = Settings()
