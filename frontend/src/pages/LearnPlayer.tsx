@@ -24,7 +24,6 @@ import {
 import confetti from 'canvas-confetti';
 import { api } from '../api/client';
 import { EnrolledCoursePlayer, PlayerLecture } from '../types';
-import { HLSPlayer } from '../components/HLSPlayer';
 import { QuizRunner } from '../components/QuizRunner';
 import { useAuth } from '../context/AuthContext';
 import { InteractiveVideoPlayer } from '../components/learning/InteractiveVideoPlayer';
@@ -46,22 +45,50 @@ export const LearnPlayer: React.FC = () => {
   const [openSections, setOpenSections] = useState<Record<number, boolean>>({});
   const [activeTab, setActiveTab] = useState<'overview' | 'notes' | 'qa' | 'faqs'>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [showQuizModal, setShowQuizModal] = useState(false);
 
   // Interactive Learning State
   const [interactiveData, setInteractiveData] = useState<InteractiveLectureResponse['data'] | null>(null);
+  const [loadingInteractive, setLoadingInteractive] = useState(false);
   const [currentVideoTimeMs, setCurrentVideoTimeMs] = useState(0);
+  const [seekToTimestampMs, setSeekToTimestampMs] = useState<number | null>(null);
+  const [seekNonce, setSeekNonce] = useState(0);
   const [isDoubtOpen, setIsDoubtOpen] = useState(false);
+  const [pendingDoubtQuestion, setPendingDoubtQuestion] = useState('');
   const [aiKeyStatus, setAiKeyStatus] = useState<UserAiKeyStatus | null>(null);
   const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
+  const [notesText, setNotesText] = useState('');
+  const [notesSavedAt, setNotesSavedAt] = useState<string | null>(null);
+  const [qaInput, setQaInput] = useState('');
 
   useEffect(() => {
-    if (activeLecture && activeLecture.content_type === 'VIDEO') {
+    if (!activeLecture) return;
+
+    // Load saved personal notes for this lecture
+    const noteKey = `lms_notes_${user?.id || 'anon'}_${activeLecture.id}`;
+    setNotesText(localStorage.getItem(noteKey) || '');
+    setNotesSavedAt(null);
+
+    if (activeLecture.content_type === 'VIDEO') {
+      setInteractiveData(null);
+      setLoadingInteractive(true);
       getInteractiveLecture(activeLecture.id)
         .then(res => setInteractiveData(res.data?.data || null))
-        .catch(err => console.warn('Could not load interactive lecture details', err));
+        .catch(err => console.warn('Could not load interactive lecture details', err))
+        .finally(() => setLoadingInteractive(false));
     } else {
       setInteractiveData(null);
+      setLoadingInteractive(false);
+      // Auto-complete ARTICLE or RESOURCE lectures when opened
+      if (
+        (activeLecture.content_type === 'ARTICLE' || activeLecture.content_type === 'RESOURCE') &&
+        !activeLecture.is_completed
+      ) {
+        api.post('/player/progress', {
+          lecture_id: activeLecture.id,
+          watch_time_seconds: 0,
+          is_completed: true
+        }).then(() => fetchPlayerData(true)).catch(() => {});
+      }
     }
   }, [activeLecture?.id]);
 
@@ -71,7 +98,7 @@ export const LearnPlayer: React.FC = () => {
       return;
     }
     fetchPlayerData();
-  }, [slug, user]);
+  }, [slug, user?.id]);
 
   const fetchPlayerData = async (silent = false) => {
     try {
@@ -144,10 +171,21 @@ export const LearnPlayer: React.FC = () => {
 
   const handleSelectLecture = (lecture: PlayerLecture) => {
     setActiveLecture(lecture);
-    setShowQuizModal(false);
+    setSeekToTimestampMs(null);
   };
 
   const handleLectureCompleted = () => {
+    fetchPlayerData(true);
+  };
+
+  const handleQuizPassed = async () => {
+    if (activeLecture) {
+      await api.post('/player/progress', {
+        lecture_id: activeLecture.id,
+        watch_time_seconds: 0,
+        is_completed: true
+      }).catch(() => {});
+    }
     fetchPlayerData(true);
   };
 
@@ -161,66 +199,6 @@ export const LearnPlayer: React.FC = () => {
         <div className="text-center space-y-4">
           <BookOpen className="h-12 w-12 text-orange-500 mx-auto animate-pulse" />
           <p className="text-sm font-medium text-slate-400">Loading your learning studio...</p>
-        </div>
-      </div>
-    );
-  }
-
-  // ---------------------------------------------------------------------------------
-  // BRIDGE GATEWAY:
-  // If personal Gemini key is not configured in database, act as a strict bridge:
-  // DO NOT mount video player or let anything play in the background!
-  // Show the Bridge Screen directly. Once verified, user transitions to lecture page.
-  // ---------------------------------------------------------------------------------
-  const hasValidAiKey = Boolean(aiKeyStatus?.is_set && aiKeyStatus?.is_valid);
-
-  if (!hasValidAiKey) {
-    return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-        {/* Studio Top Header */}
-        <header className="h-16 bg-slate-900 border-b border-slate-800 px-4 sm:px-6 flex items-center justify-between z-30 shrink-0">
-          <div className="flex items-center gap-4">
-            <Link
-              to="/my-courses"
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
-              title="Return to My Courses"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-
-            <div>
-              <span className="text-[10px] font-bold text-orange-400 uppercase tracking-wider block">
-                Campus Active Learning Studio &bull; Key Verification Bridge
-              </span>
-              <h1 className="text-sm sm:text-base font-bold text-white truncate max-w-xs sm:max-w-md">
-                {playerData.title}
-              </h1>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => navigate('/my-courses')}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition cursor-pointer"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            <span>Back to Courses</span>
-          </button>
-        </header>
-
-        {/* Bridge Center Area - Mounts Key Card WITHOUT any video player behind it */}
-        <div className="flex-1 flex items-center justify-center p-4 sm:p-6 lg:p-8 overflow-y-auto">
-          <AiKeyModal
-            isOpen={true}
-            onClose={() => navigate('/my-courses')}
-            onKeyUpdated={(updated) => {
-              setAiKeyStatus(updated);
-            }}
-            mandatory={true}
-            isInline={true}
-            contextTitle={`Connect Gemini API Key to Start ${playerData.title}`}
-            contextSubtitle="Your personal Google Gemini API key is required to power intelligent video checkpoints, interactive questions, and AI tutor doubts. Once verified, you will be taken directly into the lecture."
-          />
         </div>
       </div>
     );
@@ -272,13 +250,7 @@ export const LearnPlayer: React.FC = () => {
           {/* Ask AI Doubt Action */}
           {activeLecture && activeLecture.content_type === 'VIDEO' && (
             <button
-              onClick={() => {
-                if (!aiKeyStatus?.is_set || !aiKeyStatus?.is_valid) {
-                  setIsKeyModalOpen(true);
-                  return;
-                }
-                setIsDoubtOpen(true);
-              }}
+              onClick={() => setIsDoubtOpen(true)}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-md transition-all shadow-purple-600/20 cursor-pointer"
             >
               <Bot className="h-4 w-4" />
@@ -344,12 +316,12 @@ export const LearnPlayer: React.FC = () => {
                 </div>
               </div>
 
-              <a
-                href={`/verify/${playerData.certificate_hash}`}
+              <Link
+                to={`/verify/${playerData.certificate_hash}`}
                 className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold rounded-xl whitespace-nowrap shadow transition-all"
               >
                 View Credential
-              </a>
+              </Link>
             </div>
           )}
 
@@ -357,7 +329,12 @@ export const LearnPlayer: React.FC = () => {
           {activeLecture ? (
             <div>
               {activeLecture.content_type === 'VIDEO' ? (
-                activeLecture.video_source_type === 'LOCAL' && activeLecture.video_status === 'PROCESSING' ? (
+                loadingInteractive ? (
+                  <div className="w-full aspect-video bg-slate-900 border border-slate-800 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                    <div className="w-8 h-8 border-4 border-orange-500 border-t-transparent rounded-full animate-spin"></div>
+                    <p className="text-slate-400 text-xs font-medium">Loading interactive lecture checkpoints...</p>
+                  </div>
+                ) : activeLecture.video_source_type === 'LOCAL' && activeLecture.video_status === 'PROCESSING' ? (
                   <div className="w-full aspect-video bg-slate-900 border border-slate-800 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
                     <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
                     <h4 className="text-white font-semibold text-sm">Video is Transcoding on Campus Server</h4>
@@ -409,19 +386,15 @@ export const LearnPlayer: React.FC = () => {
                         key={activeLecture.id}
                         lesson={effectiveLesson}
                         interactions={interactiveData?.interactions || []}
-                        initialPositionMs={(activeLecture.watch_time_seconds || 0) * 1000}
+                        initialPositionMs={interactiveData?.lesson?.my_last_watched_ms ?? 0}
+                        seekToTimestampMs={seekToTimestampMs}
+                        seekNonce={seekNonce}
                         isStudentView={true}
                         onTimeUpdate={(ms) => setCurrentVideoTimeMs(ms)}
-                        onProgressUpdate={(pct, isDone) => {
-                          api.post('/player/progress', {
-                            lecture_id: activeLecture.id,
-                            watch_time_seconds: Math.floor(currentVideoTimeMs / 1000),
-                            is_completed: isDone
-                          }).then(res => {
-                            if (res.data?.is_completed && !activeLecture.is_completed) {
-                              handleLectureCompleted();
-                            }
-                          }).catch(() => {});
+                        onProgressUpdate={(_pct, isDone) => {
+                          if (isDone && !activeLecture.is_completed) {
+                            handleLectureCompleted();
+                          }
                         }}
                         onInteractionCompleted={(interactionId, isCorrect, score) => {
                           // 1. Optimistically update interactiveData in state
@@ -465,10 +438,46 @@ export const LearnPlayer: React.FC = () => {
                 )
               ) : activeLecture.content_type === 'QUIZ' ? (
                 <div className="py-4">
-                  <QuizRunner
-                    quizId={activeLecture.quiz_id || 1}
-                    onSuccess={handleLectureCompleted}
-                  />
+                  {activeLecture.quiz_id ? (
+                    <QuizRunner
+                      quizId={activeLecture.quiz_id}
+                      onSuccess={handleQuizPassed}
+                    />
+                  ) : (
+                    <div className="bg-slate-900 rounded-2xl p-8 border border-slate-800 max-w-xl mx-auto text-center space-y-3">
+                      <HelpCircle className="h-10 w-10 text-amber-400 mx-auto" />
+                      <h3 className="text-lg font-bold text-white">{activeLecture.title}</h3>
+                      <p className="text-xs text-slate-400">
+                        No quiz assessment has been linked to this lecture yet.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : activeLecture.content_type === 'RESOURCE' ? (
+                <div className="bg-slate-900 rounded-2xl p-8 border border-slate-800 max-w-3xl mx-auto space-y-6">
+                  <div className="flex items-center gap-2 text-xs font-bold text-orange-400 uppercase">
+                    <Download className="h-4 w-4" />
+                    Downloadable Resource & Reference
+                  </div>
+                  <h2 className="text-2xl font-bold text-white">{activeLecture.title}</h2>
+                  {activeLecture.article_body && (
+                    <p className="text-slate-300 text-sm leading-relaxed whitespace-pre-line">
+                      {activeLecture.article_body}
+                    </p>
+                  )}
+                  {activeLecture.resource_url ? (
+                    <a
+                      href={activeLecture.resource_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 px-5 py-3 bg-[#993318] hover:bg-[#822a13] text-white text-xs font-bold rounded-xl shadow-md transition"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>Open / Download Resource</span>
+                    </a>
+                  ) : (
+                    <p className="text-xs text-slate-400 italic">No external resource URL attached.</p>
+                  )}
                 </div>
               ) : (
                 /* Article Viewer */
@@ -550,8 +559,20 @@ export const LearnPlayer: React.FC = () => {
 
               {activeTab === 'notes' && (
                 <div className="space-y-3">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Notes for: <strong className="text-slate-200">{activeLecture.title}</strong></span>
+                    {notesSavedAt && <span className="text-emerald-400 font-semibold">Saved locally at {notesSavedAt}</span>}
+                  </div>
                   <textarea
-                    placeholder="Take notes for this lecture... (Saved locally)"
+                    value={notesText}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNotesText(val);
+                      const noteKey = `lms_notes_${user?.id || 'anon'}_${activeLecture.id}`;
+                      localStorage.setItem(noteKey, val);
+                      setNotesSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+                    }}
+                    placeholder="Take notes for this lecture... (Automatically saved in your browser)"
                     rows={4}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
                   ></textarea>
@@ -559,14 +580,33 @@ export const LearnPlayer: React.FC = () => {
               )}
 
               {activeTab === 'qa' && (
-                <div className="text-xs text-slate-400 space-y-3">
-                  <p>Have a question about this lecture? Ask our faculty or peers in the forum.</p>
-                  <input
-                    type="text"
-                    placeholder="Ask a question..."
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none"
-                  />
-                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setPendingDoubtQuestion(qaInput.trim());
+                    setIsDoubtOpen(true);
+                    setQaInput('');
+                  }}
+                  className="text-xs text-slate-400 space-y-3"
+                >
+                  <p>Have a question about this lecture? Ask the AI Tutor or open the contextual doubt drawer at the current timestamp.</p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={qaInput}
+                      onChange={(e) => setQaInput(e.target.value)}
+                      placeholder="Type a question or click Ask AI Tutor..."
+                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl transition flex items-center gap-1.5 shrink-0"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      <span>Ask AI Tutor</span>
+                    </button>
+                  </div>
+                </form>
               )}
 
               {activeTab === 'faqs' && interactiveData && (
@@ -591,8 +631,15 @@ export const LearnPlayer: React.FC = () => {
               lectureId={activeLecture.id}
               currentTimestampMs={currentVideoTimeMs}
               isOpen={isDoubtOpen}
-              onClose={() => setIsDoubtOpen(false)}
-              onJumpToTimestamp={() => {}}
+              initialQuestion={pendingDoubtQuestion}
+              onClose={() => {
+                setIsDoubtOpen(false);
+                setPendingDoubtQuestion('');
+              }}
+              onJumpToTimestamp={(ms) => {
+                setSeekToTimestampMs(ms);
+                setSeekNonce((n) => n + 1);
+              }}
             />
           )}
 

@@ -39,8 +39,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('lms_user');
   };
 
-  const login = async (email: string, password: string) => {
-    const res = await api.post('/auth/login', { email, password });
+  const login = async (identifier: string, password: string) => {
+    const clean = identifier.trim();
+    const res = await api.post('/auth/login', { username: clean, email: clean, password });
     const { access_token, refresh_token, user: userData } = res.data;
     saveAuthSession(access_token, refresh_token, userData);
   };

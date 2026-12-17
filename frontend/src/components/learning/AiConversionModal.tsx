@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Sparkles, Bot, Check, X, HelpCircle, 
   Trash2, Loader2, ArrowRight, Save, Clock, Layers, Shuffle 
@@ -22,15 +22,43 @@ export const AiConversionModal: React.FC<AiConversionModalProps> = ({
 }) => {
   const [transcriptText, setTranscriptText] = useState('');
   const [targetQuizCount, setTargetQuizCount] = useState<number>(3);
+  const [durationMinutes, setDurationMinutes] = useState<number>(() =>
+    Math.floor((videoDurationSeconds && videoDurationSeconds > 0 ? videoDurationSeconds : 600) / 60)
+  );
+  const [durationRemSeconds, setDurationRemSeconds] = useState<number>(() =>
+    Math.floor((videoDurationSeconds && videoDurationSeconds > 0 ? videoDurationSeconds : 600) % 60)
+  );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [suggestedList, setSuggestedList] = useState<any[]>([]);
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setSuggestedList([]);
+    setSelectedIndices(new Set());
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const total = Math.max(60, Math.floor(videoDurationSeconds && videoDurationSeconds > 0 ? videoDurationSeconds : 600));
+    setDurationMinutes(Math.floor(total / 60));
+    setDurationRemSeconds(total % 60);
+  }, [isOpen, videoDurationSeconds]);
+
+  const effectiveDurationSeconds = Math.max(
+    60,
+    (Math.max(0, Number(durationMinutes) || 0) * 60) + Math.min(59, Math.max(0, Number(durationRemSeconds) || 0))
+  );
+
   const formatTime = (ms: number) => {
     const totalSecs = Math.floor(ms / 1000);
+    const hrs = Math.floor(totalSecs / 3600);
     const mins = Math.floor((totalSecs % 3600) / 60);
     const secs = totalSecs % 60;
+    if (hrs > 0) {
+      return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    }
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
@@ -39,7 +67,7 @@ export const AiConversionModal: React.FC<AiConversionModalProps> = ({
     try {
       const res = await convertLectureAi({
         lecture_id: lectureId,
-        video_duration_seconds: videoDurationSeconds && videoDurationSeconds > 0 ? Math.floor(videoDurationSeconds) : undefined,
+        video_duration_seconds: effectiveDurationSeconds,
         transcript_text: transcriptText || undefined,
         target_quiz_count: targetQuizCount
       });
@@ -145,6 +173,44 @@ export const AiConversionModal: React.FC<AiConversionModalProps> = ({
                       {count} Checkpoints
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Video Duration for Checkpoint Distribution
+                  </label>
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    Total: {formatTime(effectiveDurationSeconds * 1000)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={600}
+                      value={durationMinutes}
+                      onChange={(e) => setDurationMinutes(Math.max(0, parseInt(e.target.value || '0', 10)))}
+                      className="w-16 bg-transparent text-xs font-bold text-slate-800 focus:outline-none"
+                    />
+                    <span className="text-[11px] font-semibold text-slate-500">min</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={durationRemSeconds}
+                      onChange={(e) => setDurationRemSeconds(Math.min(59, Math.max(0, parseInt(e.target.value || '0', 10))))}
+                      className="w-14 bg-transparent text-xs font-bold text-slate-800 focus:outline-none"
+                    />
+                    <span className="text-[11px] font-semibold text-slate-500">sec</span>
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Checkpoints are spaced evenly across this full duration.
+                  </span>
                 </div>
               </div>
 

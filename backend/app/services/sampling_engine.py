@@ -1,5 +1,4 @@
 import hashlib
-import random
 from typing import List, Dict, Any
 
 def stratified_sample_questions(
@@ -26,10 +25,6 @@ def stratified_sample_questions(
         interactions, 
         key=lambda x: (x.get("timestamp_ms", 0), x.get("id", 0))
     )
-    
-    total = len(sorted_items)
-    if total <= target_count:
-        return sorted_items
 
     # 1. Group questions by explicit checkpoint_slot if available
     slots_map: Dict[Any, List[Dict[str, Any]]] = {}
@@ -67,4 +62,24 @@ def stratified_sample_questions(
         chosen_item = slot_group[hash_val % len(slot_group)]
         sampled.append(chosen_item)
 
+    if target_count > 0 and len(sampled) > target_count:
+        return sampled[:target_count]
+
     return sampled
+
+
+def filter_and_sample_student_interactions(
+    interactions: List[Dict[str, Any]],
+    randomize_pool: bool,
+    questions_per_student: int,
+    user_id: int,
+    lecture_id: int,
+) -> List[Dict[str, Any]]:
+    """Filters out inactive interactions and applies deterministic per-student slot sampling when enabled."""
+    active_items = [item for item in interactions if item.get("status", "active") == "active"]
+    if not randomize_pool:
+        return active_items
+
+    target_count = questions_per_student or 5
+    seed = f"user_{user_id}_lec_{lecture_id}"
+    return stratified_sample_questions(active_items, target_count, seed)

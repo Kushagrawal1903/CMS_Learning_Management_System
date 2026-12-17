@@ -1,15 +1,13 @@
 import os
-import sys
 import shutil
 import asyncio
 import subprocess
 import logging
 import json
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Dict, Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from app.core.database import AsyncSessionLocal
 from app.models.lecture import Lecture

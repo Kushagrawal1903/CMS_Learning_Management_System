@@ -45,12 +45,12 @@ class Settings(BaseSettings):
     PAYU_BASE_URL: str = "https://test.payu.in/_payment"
     PAYU_SUCCESS_URL: str = "http://localhost:8002/api/v1/payments/payu/callback"
     PAYU_FAILURE_URL: str = "http://localhost:8002/api/v1/payments/payu/callback"
-    LMS_FRONTEND_URL: str = "http://localhost:3002"
+    LMS_FRONTEND_URL: str = "http://localhost:3002/lms"
 
     # Branding & Certificates
     COLLEGE_NAME: str = "Campus Active Skill Academy"
     INSTITUTION_CREST_TEXT: str = "Campus Active Academic Accreditation"
-    CERTIFICATE_VERIFY_BASE_URL: str = "http://localhost:3002/verify"
+    CERTIFICATE_VERIFY_BASE_URL: str = "http://localhost:3002/lms/verify"
 
     # AI & LLM
     GEMINI_API_KEY: str = "***REMOVED***"

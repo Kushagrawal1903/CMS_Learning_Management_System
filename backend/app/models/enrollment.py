@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, Numeric, TIMESTAMP, ForeignKey, Enum, UniqueConstraint, func
+from sqlalchemy import Column, Integer, Boolean, Numeric, TIMESTAMP, ForeignKey, Enum, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 

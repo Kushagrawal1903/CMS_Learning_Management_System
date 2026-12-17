@@ -1,10 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
-from typing import Optional, List
-from datetime import datetime
+from typing import List
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
@@ -12,10 +11,11 @@ from app.models.user import User
 from app.models.course import Course
 from app.models.section import CourseSection
 from app.models.lecture import Lecture
-from app.models.quiz import Quiz
 from app.models.enrollment import Enrollment, LectureProgress
-from app.models.certificate import Certificate
-from app.models.interactive import LectureInteraction, LectureStudentResponse
+from app.services.progress_service import (
+    check_required_checkpoints_met,
+    recalculate_enrollment_progress,
+)
 from app.schemas.player import (
     EnrolledCoursePlayerResponse,
     PlayerSectionDetail,
@@ -34,7 +34,10 @@ async def get_my_enrolled_courses(
 ):
     query = (
         select(Enrollment)
-        .where(Enrollment.user_id == current_user.id)
+        .where(
+            Enrollment.user_id == current_user.id,
+            Enrollment.status.in_(["ACTIVE", "COMPLETED"])
+        )
         .options(
             selectinload(Enrollment.course).selectinload(Course.instructor),
             selectinload(Enrollment.certificate)
@@ -90,19 +93,26 @@ async def get_course_player_data(
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
 
-    # Check enrollment
+    # Check enrollment (exclude REVOKED; allow course instructor/ADMIN preview)
     enr_res = await db.execute(
         select(Enrollment)
-        .where(Enrollment.user_id == current_user.id, Enrollment.course_id == course.id)
+        .where(
+            Enrollment.user_id == current_user.id,
+            Enrollment.course_id == course.id,
+            Enrollment.status.in_(["ACTIVE", "COMPLETED"])
+        )
         .options(selectinload(Enrollment.certificate), selectinload(Enrollment.lecture_progress))
     )
     enrollment = enr_res.scalars().first()
 
-    if not enrollment:
+    is_course_owner_or_admin = (
+        current_user.role == "ADMIN" or course.instructor_id == current_user.id
+    )
+    if not enrollment and not is_course_owner_or_admin:
         raise HTTPException(status_code=403, detail="You are not enrolled in this course")
 
     # Map existing progress
-    progress_map = {p.lecture_id: p for p in enrollment.lecture_progress}
+    progress_map = {p.lecture_id: p for p in enrollment.lecture_progress} if enrollment else {}
 
     sections_out = []
     first_incomplete_lecture_id = None
@@ -153,8 +163,8 @@ async def get_course_player_data(
 
     current_lecture_id = first_incomplete_lecture_id or (all_lectures_flat[0] if all_lectures_flat else None)
 
-    cert_no = enrollment.certificate.certificate_no if enrollment.certificate else None
-    cert_hash = enrollment.certificate.verification_hash if enrollment.certificate else None
+    cert_no = enrollment.certificate.certificate_no if (enrollment and enrollment.certificate) else None
+    cert_hash = enrollment.certificate.verification_hash if (enrollment and enrollment.certificate) else None
 
     return EnrolledCoursePlayerResponse(
         course_id=course.id,
@@ -162,8 +172,8 @@ async def get_course_player_data(
         slug=course.slug,
         thumbnail_url=course.thumbnail_url,
         instructor_name=course.instructor.full_name if course.instructor else "Campus Faculty",
-        progress_percentage=enrollment.progress_percentage,
-        is_completed=(enrollment.status == "COMPLETED"),
+        progress_percentage=enrollment.progress_percentage if enrollment else 0,
+        is_completed=(enrollment.status == "COMPLETED") if enrollment else False,
         has_certificate=course.has_certificate,
         certificate_no=cert_no,
         certificate_hash=cert_hash,
@@ -189,13 +199,25 @@ async def update_lecture_progress(
 
     course = lecture.section.course
 
-    # Find enrollment
+    # Find enrollment (exclude REVOKED; allow instructor/admin preview gracefully)
     enr_res = await db.execute(
         select(Enrollment)
-        .where(Enrollment.user_id == current_user.id, Enrollment.course_id == course.id)
+        .where(
+            Enrollment.user_id == current_user.id,
+            Enrollment.course_id == course.id,
+            Enrollment.status.in_(["ACTIVE", "COMPLETED"])
+        )
     )
     enrollment = enr_res.scalars().first()
     if not enrollment:
+        if current_user.role == "ADMIN" or course.instructor_id == current_user.id:
+            return LectureProgressResponse(
+                lecture_id=payload.lecture_id,
+                is_completed=False,
+                watch_time_seconds=payload.watch_time_seconds or 0,
+                course_progress_percentage=0,
+                is_course_completed=False
+            )
         raise HTTPException(status_code=403, detail="Not enrolled in this course")
 
     # Find or create lecture_progress
@@ -207,39 +229,19 @@ async def update_lecture_progress(
     )
     progress_rec = prog_res.scalars().first()
 
-    watch_sec = payload.watch_time_seconds or 0
-    if progress_rec:
-        watch_sec = max(progress_rec.watch_time_seconds, watch_sec)
+    incoming_watch_sec = payload.watch_time_seconds or 0
+    watch_sec = max(progress_rec.watch_time_seconds, incoming_watch_sec) if progress_rec else incoming_watch_sec
 
     dur_sec = lecture.video_duration_seconds or 0
     threshold_sec = lecture.attendance_threshold_seconds or int(dur_sec * 0.8)
     watch_time_met = (dur_sec == 0) or (watch_sec >= threshold_sec)
 
-    # Check required interactions
-    req_q = select(LectureInteraction.id).where(
-        LectureInteraction.lecture_id == payload.lecture_id,
-        LectureInteraction.is_required == True,
-        LectureInteraction.status == "active"
-    )
-    req_res = await db.execute(req_q)
-    req_ids = set(req_res.scalars().all())
-
-    checkpoints_met = True
-    if req_ids:
-        resp_q = select(LectureStudentResponse.interaction_id).where(
-            LectureStudentResponse.lecture_id == payload.lecture_id,
-            LectureStudentResponse.user_id == current_user.id,
-            LectureStudentResponse.interaction_id.in_(req_ids)
-        )
-        resp_res = await db.execute(resp_q)
-        answered_ids = set(resp_res.scalars().all())
-        if not req_ids.issubset(answered_ids):
-            checkpoints_met = False
+    checkpoints_met = await check_required_checkpoints_met(db, payload.lecture_id, current_user.id)
 
     should_mark_complete = False
     if lecture.content_type == "VIDEO":
         should_mark_complete = watch_time_met and checkpoints_met
-    elif lecture.content_type == "ARTICLE":
+    elif lecture.content_type in ("ARTICLE", "RESOURCE"):
         should_mark_complete = True
     elif lecture.content_type == "QUIZ":
         should_mark_complete = bool(payload.is_completed)
@@ -248,7 +250,7 @@ async def update_lecture_progress(
         progress_rec = LectureProgress(
             enrollment_id=enrollment.id,
             lecture_id=payload.lecture_id,
-            watch_time_seconds=payload.watch_time_seconds,
+            watch_time_seconds=incoming_watch_sec,
             is_completed=bool(should_mark_complete)
         )
         db.add(progress_rec)
@@ -266,49 +268,24 @@ async def update_lecture_progress(
             )
             progress_rec = prog_res.scalars().first()
             if progress_rec:
-                progress_rec.watch_time_seconds = max(progress_rec.watch_time_seconds, payload.watch_time_seconds)
+                progress_rec.watch_time_seconds = max(progress_rec.watch_time_seconds, incoming_watch_sec)
                 if should_mark_complete:
                     progress_rec.is_completed = True
                 await db.commit()
                 await db.refresh(progress_rec)
     else:
-        progress_rec.watch_time_seconds = max(progress_rec.watch_time_seconds, payload.watch_time_seconds)
+        progress_rec.watch_time_seconds = max(progress_rec.watch_time_seconds, incoming_watch_sec)
         if should_mark_complete:
             progress_rec.is_completed = True
         await db.commit()
         await db.refresh(progress_rec)
 
-    # Recalculate total course progress
-    all_lectures_count_res = await db.execute(
-        select(func.count(Lecture.id))
-        .join(CourseSection, CourseSection.id == Lecture.section_id)
-        .where(CourseSection.course_id == course.id)
-    )
-    total_lectures = all_lectures_count_res.scalar() or 1
-
-    completed_count_res = await db.execute(
-        select(func.count(LectureProgress.id))
-        .where(
-            LectureProgress.enrollment_id == enrollment.id,
-            LectureProgress.is_completed == True
-        )
-    )
-    completed_count = completed_count_res.scalar() or 0
-
-    new_pct = min(100, int((completed_count / total_lectures) * 100))
-    enrollment.progress_percentage = new_pct
-
-    is_all_lectures_done = (completed_count >= total_lectures)
-    if is_all_lectures_done and enrollment.status != "COMPLETED":
-        enrollment.status = "COMPLETED"
-        enrollment.completed_at = datetime.utcnow()
-
-    await db.commit()
+    new_pct, is_course_completed = await recalculate_enrollment_progress(db, enrollment, course)
 
     return LectureProgressResponse(
         lecture_id=payload.lecture_id,
         is_completed=progress_rec.is_completed,
         watch_time_seconds=progress_rec.watch_time_seconds,
-        course_progress_percentage=enrollment.progress_percentage,
-        is_course_completed=(enrollment.status == "COMPLETED")
+        course_progress_percentage=new_pct,
+        is_course_completed=is_course_completed
     )

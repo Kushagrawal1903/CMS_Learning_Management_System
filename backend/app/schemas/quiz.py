@@ -1,6 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, List, Dict
-from datetime import datetime
+from typing import Optional, List, Dict, Union
 
 class QuizOptionResponse(BaseModel):
     id: int
@@ -41,13 +40,13 @@ class QuizDetailResponse(BaseModel):
 
 class QuizSubmissionRequest(BaseModel):
     # Mapping of question_id -> selected_option_id or list of option_ids
-    answers: Dict[int, int]
+    answers: Dict[int, Union[int, List[int]]]
 
 class QuizQuestionResult(BaseModel):
     question_id: int
     question_text: str
-    selected_option_id: Optional[int] = None
-    correct_option_id: int
+    selected_option_id: Optional[Union[int, List[int]]] = None
+    correct_option_id: Union[int, List[int]]
     is_correct: bool
     explanation: Optional[str] = None
 

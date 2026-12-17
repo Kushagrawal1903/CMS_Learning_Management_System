@@ -1,7 +1,6 @@
 import logging
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
@@ -55,7 +54,8 @@ origins = list(set(origins))
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # Allow all origins during dev / local network testing
+    allow_origins=origins,
+    allow_origin_regex=r"^https?://.*$", # Allow dev / local network origins safely with credentials
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

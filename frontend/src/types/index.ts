@@ -178,8 +178,8 @@ export interface QuizDetail {
 export interface QuizQuestionResult {
   question_id: number;
   question_text: string;
-  selected_option_id?: number;
-  correct_option_id: number;
+  selected_option_id?: number | number[];
+  correct_option_id: number | number[];
   is_correct: boolean;
   explanation?: string;
 }

@@ -43,7 +43,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [checkpointSlot, setCheckpointSlot] = useState<number>(1);
-  const [collapsedSlots, setCollapsedSlots] = useState<Set<number>>(new Set());
+  const [expandedSlots, setExpandedSlots] = useState<Set<number>>(new Set());
 
   // Form State
   const [title, setTitle] = useState('');
@@ -100,7 +100,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
   }, [interactions]);
 
   const toggleSlotCollapse = (slotNum: number) => {
-    setCollapsedSlots(prev => {
+    setExpandedSlots(prev => {
       const next = new Set(prev);
       if (next.has(slotNum)) next.delete(slotNum);
       else next.add(slotNum);
@@ -427,7 +427,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
       ) : (
         <div className="space-y-4">
           {checkpointGroups.map((group) => {
-            const isCollapsed = collapsedSlots.has(group.slotNumber);
+            const isExpanded = expandedSlots.has(group.slotNumber);
             return (
               <div 
                 key={group.slotNumber} 
@@ -436,7 +436,9 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                 {/* Slot Header */}
                 <div 
                   onClick={() => toggleSlotCollapse(group.slotNumber)}
-                  className="p-4 sm:p-5 bg-slate-50/80 hover:bg-slate-100/70 border-b border-slate-200 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className={`p-4 sm:p-5 bg-slate-50/80 hover:bg-slate-100/70 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isExpanded ? 'border-b border-slate-200' : ''
+                  }`}
                 >
                   <div className="flex items-center gap-3">
                     <span className="h-7 w-7 rounded-xl bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
@@ -494,13 +496,13 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                       onClick={() => toggleSlotCollapse(group.slotNumber)}
                       className="p-2 text-slate-400 hover:text-slate-700 rounded-xl transition"
                     >
-                      {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                      {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>
                   </div>
                 </div>
 
                 {/* Question Variants List */}
-                {!isCollapsed && (
+                {isExpanded && (
                   <div className="p-4 sm:p-6 space-y-4 bg-slate-50/30 divide-y divide-slate-100">
                     {group.interactions.map((interaction, varIdx) => {
                       const cfg = interaction.config_json || {};

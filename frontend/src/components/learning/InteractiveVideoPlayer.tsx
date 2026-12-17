@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { 
   Play, Pause, Volume2, VolumeX, Maximize, RotateCcw, 
-  Settings, Bot, HelpCircle, BarChart2, Sparkles, Compass, 
+  Settings, Bot, HelpCircle, BarChart2, Compass, 
   ChevronRight, FastForward, CheckCircle2, AlertCircle, Coins, Mic,
   Captions, CaptionsOff, Check 
 } from 'lucide-react';
@@ -28,6 +28,7 @@ interface InteractiveVideoPlayerProps {
   interactions: Interaction[];
   initialPositionMs?: number;
   seekToTimestampMs?: number | null;
+  seekNonce?: number;
   onProgressUpdate?: (percentage: number, isCompleted: boolean) => void;
   onDurationChange?: (durationSeconds: number) => void;
   onTimeUpdate?: (currentTimeMs: number) => void;
@@ -40,6 +41,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
   interactions = [],
   initialPositionMs = 0,
   seekToTimestampMs = null,
+  seekNonce = 0,
   onProgressUpdate,
   onDurationChange,
   onTimeUpdate,
@@ -48,6 +50,10 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
 }) => {
   const onTimeUpdateRef = useRef(onTimeUpdate);
   onTimeUpdateRef.current = onTimeUpdate;
+  const onProgressUpdateRef = useRef(onProgressUpdate);
+  onProgressUpdateRef.current = onProgressUpdate;
+  const onDurationChangeRef = useRef(onDurationChange);
+  onDurationChangeRef.current = onDurationChange;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
@@ -164,11 +170,40 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
     }
   }, [showCaptionsMenu]);
 
-  // Sync Progress Throttle
+  // Sync Progress Throttle & Linear Watch Frontier
   const lastSyncRef = useRef<number>(0);
-  const maxWatchedMsRef = useRef<number>(initialPositionMs);
+  const initialMaxWatchedMs = Math.max(
+    initialPositionMs || 0,
+    lesson.my_max_watched_ms || 0,
+    (lesson as any).student_progress?.max_watched_ms || 0
+  );
+  const maxWatchedMsRef = useRef<number>(initialMaxWatchedMs);
+  const lastObservedPlaybackMsRef = useRef<number>(initialPositionMs || 0);
+  const playbackRateRef = useRef<number>(playbackRate);
+  playbackRateRef.current = playbackRate;
   const activeInteractionRef = useRef<Interaction | null>(null);
   activeInteractionRef.current = activeInteraction;
+
+  const [seekGuardNotice, setSeekGuardNotice] = useState<string | null>(null);
+  const seekNoticeTimeoutRef = useRef<number | null>(null);
+
+  const notifySeekBlocked = useCallback((msg: string) => {
+    setSeekGuardNotice(msg);
+    if (seekNoticeTimeoutRef.current) {
+      window.clearTimeout(seekNoticeTimeoutRef.current);
+    }
+    seekNoticeTimeoutRef.current = window.setTimeout(() => {
+      setSeekGuardNotice(null);
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (seekNoticeTimeoutRef.current) {
+        window.clearTimeout(seekNoticeTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Watch Time & Automated Attendance Tracking
   const initialWatchSec = lesson.my_watch_time_seconds || (lesson as any).student_progress?.watch_time_seconds || 0;
@@ -269,7 +304,10 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
             if (!isMounted) return;
             setIsYtReady(true);
             const dur = event.target.getDuration();
-            if (dur) setDurationSec(dur);
+            if (dur && dur > 0) {
+              setDurationSec(dur);
+              onDurationChangeRef.current?.(dur);
+            }
             if (initialPositionMs > 0) {
               event.target.seekTo(initialPositionMs / 1000, true);
               onTimeUpdateRef.current?.(initialPositionMs);
@@ -325,6 +363,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
                 lesson_id: lesson.id,
                 last_watched_ms: currentTimeMs,
                 max_watched_ms: maxWatchedMsRef.current,
+                duration_ms: Math.floor((durationSec || 0) * 1000),
                 watch_time_seconds: currentWatchSec,
                 completion_percentage: canMarkComplete ? 100 : completionPct,
                 is_completed: canMarkComplete
@@ -336,8 +375,8 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
                 }
               }).catch(console.warn);
 
-              if (onProgressUpdate) {
-                onProgressUpdate(canMarkComplete ? 100 : completionPct, canMarkComplete);
+              if (onProgressUpdateRef.current) {
+                onProgressUpdateRef.current(canMarkComplete ? 100 : completionPct, canMarkComplete);
               }
             }
           }
@@ -350,7 +389,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
       tag.src = 'https://www.youtube.com/iframe_api';
       const firstScriptTag = document.getElementsByTagName('script')[0];
       firstScriptTag?.parentNode?.insertBefore(tag, firstScriptTag);
-      
+
       const prevOnReady = (window as any).onYouTubeIframeAPIReady;
       (window as any).onYouTubeIframeAPIReady = () => {
         if (prevOnReady) prevOnReady();
@@ -358,6 +397,19 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
       };
     } else if ((window as any).YT && (window as any).YT.Player) {
       createYtPlayer();
+    } else if (typeof (window as any).YT.ready === 'function') {
+      (window as any).YT.ready(() => createYtPlayer());
+    } else {
+      const waitYt = setInterval(() => {
+        if ((window as any).YT?.Player) {
+          clearInterval(waitYt);
+          createYtPlayer();
+        }
+      }, 100);
+      return () => {
+        isMounted = false;
+        clearInterval(waitYt);
+      };
     }
 
     return () => {
@@ -394,7 +446,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
           const dur = ytPlayerRef.current.getDuration();
           if (dur && dur > 0 && dur !== durationSec) {
             setDurationSec(dur);
-            onDurationChange?.(dur);
+            onDurationChangeRef.current?.(dur);
           }
         } catch (e) {}
       } 
@@ -405,7 +457,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
         const dur = videoRef.current.duration;
         if (dur && dur > 0 && dur !== durationSec) {
           setDurationSec(dur);
-          onDurationChange?.(dur);
+          onDurationChangeRef.current?.(dur);
         }
       }
 
@@ -415,7 +467,17 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
 
       if (currentMs <= 0) return;
 
-      if (currentMs > maxWatchedMsRef.current) {
+      const prevObservedMs = lastObservedPlaybackMsRef.current;
+      const deltaMs = currentMs - prevObservedMs;
+      lastObservedPlaybackMsRef.current = currentMs;
+
+      if (isStudentView) {
+        // Advance maxWatchedMs only on continuous playback (prevent jump/seek inflation)
+        const maxStepMs = Math.max(2500, Math.ceil(playbackRateRef.current * 1500));
+        if (deltaMs >= 0 && deltaMs <= maxStepMs && currentMs > maxWatchedMsRef.current) {
+          maxWatchedMsRef.current = currentMs;
+        }
+      } else if (currentMs > maxWatchedMsRef.current) {
         maxWatchedMsRef.current = currentMs;
       }
 
@@ -507,6 +569,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
           lesson_id: lesson.id,
           last_watched_ms: currentMs,
           max_watched_ms: maxWatchedMsRef.current,
+          duration_ms: Math.floor((durationSec || 0) * 1000),
           watch_time_seconds: currentWatchSec,
           completion_percentage: isCompleted ? 100 : completionPct,
           is_completed: isCompleted
@@ -518,8 +581,8 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
           }
         }).catch(err => console.warn('Progress sync warning:', err));
 
-        if (onProgressUpdate) {
-          onProgressUpdate(isCompleted ? 100 : completionPct, isCompleted);
+        if (onProgressUpdateRef.current) {
+          onProgressUpdateRef.current(isCompleted ? 100 : completionPct, isCompleted);
         }
       }
 
@@ -621,13 +684,24 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
     }
   }, []);
 
+  // Keep fullscreen state synced with Esc key / browser controls
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
   // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       if (activeInteraction) return; // Disable space play when modal is up
 
       if (e.code === 'Space') {
+        if (activeTag === 'BUTTON' || (e.target as HTMLElement | null)?.closest('button')) return;
         e.preventDefault();
         togglePlay();
       } else if (e.code === 'KeyV' && lesson.allow_ai_doubt && !isVoiceTutorOpen && !activeInteraction) {
@@ -727,18 +801,34 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
       ? Math.floor((ytPlayerRef.current.getCurrentTime() || 0) * 1000)
       : (videoRef.current ? Math.floor((videoRef.current.currentTime || 0) * 1000) : currentTimeMs);
 
-    // Scaffolded Seeking for Students: Cannot skip forward past an uncompleted required checkpoint
+    // Student Watch-Gating: Cannot skip ahead past watched frontier or unattempted required checkpoints
     if (isStudentView && effectiveMs > currentLiveMs) {
+      const unlockedCeilingMs = Math.max(currentLiveMs, maxWatchedMsRef.current);
       const blockingCheckpoint = (localInteractionsRef.current || [])
         .filter(inter => inter.status === 'active' && inter.is_required && !inter.student_response)
         .sort((a, b) => a.timestamp_ms - b.timestamp_ms)
-        .find(inter => inter.timestamp_ms > currentLiveMs && inter.timestamp_ms < effectiveMs);
+        .find(inter => inter.timestamp_ms > currentLiveMs && inter.timestamp_ms <= effectiveMs);
 
-      if (blockingCheckpoint) {
-        effectiveMs = Math.max(0, blockingCheckpoint.timestamp_ms - 250);
+      const checkpointCeilingMs = blockingCheckpoint
+        ? Math.max(0, blockingCheckpoint.timestamp_ms - 1500)
+        : effectiveMs;
+
+      const maxAllowedMs = Math.min(unlockedCeilingMs, checkpointCeilingMs);
+
+      if (effectiveMs > maxAllowedMs + 500) {
+        effectiveMs = maxAllowedMs;
+        notifySeekBlocked(
+          blockingCheckpoint && checkpointCeilingMs <= unlockedCeilingMs
+            ? 'Answer the upcoming checkpoint before skipping ahead.'
+            : 'Watch the lecture sequentially — fast-forwarding ahead is disabled until unlocked.'
+        );
+        if (effectiveMs <= currentLiveMs + 250) {
+          return;
+        }
       }
     }
 
+    lastObservedPlaybackMsRef.current = effectiveMs;
     const targetSec = effectiveMs / 1000;
     setCurrentTimeMs(effectiveMs);
     onTimeUpdateRef.current?.(effectiveMs);
@@ -772,7 +862,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
     if (seekToTimestampMs !== undefined && seekToTimestampMs !== null && seekToTimestampMs >= 0) {
       jumpToMs(seekToTimestampMs, true);
     }
-  }, [seekToTimestampMs]);
+  }, [seekToTimestampMs, seekNonce]);
 
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
@@ -789,12 +879,12 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
   return (
     <div 
       ref={containerRef}
-      className="relative w-full aspect-video bg-black rounded-2xl overflow-hidden shadow-2xl border border-zinc-800/80 group flex flex-col justify-end select-none"
+      className="relative w-full aspect-video bg-black rounded-2xl overflow-hidden shadow-2xl border border-zinc-800/80 group select-none"
     >
-      {/* 1. YouTube IFrame Player Mount Container */}
+      {/* 1. YouTube IFrame Player Mount Container (Full-bleed behind docked controls) */}
       {ytId && (
-        <div className="w-full h-full flex items-center justify-center">
-          <div ref={ytContainerRef} className="w-full h-full pointer-events-auto" />
+        <div className="absolute inset-0 z-0 pointer-events-none flex items-center justify-center overflow-hidden">
+          <div ref={ytContainerRef} className="w-full h-full pointer-events-none" />
         </div>
       )}
 
@@ -806,7 +896,11 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
           poster={lesson.thumbnail_url}
           onLoadedMetadata={() => {
             if (videoRef.current) {
-              setDurationSec(videoRef.current.duration);
+              const dur = videoRef.current.duration;
+              setDurationSec(dur);
+              if (dur && dur > 0) {
+                onDurationChangeRef.current?.(dur);
+              }
               if (initialPositionMs > 0) {
                 videoRef.current.currentTime = initialPositionMs / 1000;
               }
@@ -857,6 +951,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
                 lesson_id: lesson.id,
                 last_watched_ms: currentTimeMs,
                 max_watched_ms: maxWatchedMsRef.current,
+                duration_ms: Math.floor((durationSec || 0) * 1000),
                 watch_time_seconds: currentWatchSec,
                 completion_percentage: canMarkComplete ? 100 : completionPct,
                 is_completed: canMarkComplete
@@ -868,13 +963,13 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
                 }
               }).catch(console.warn);
 
-              if (onProgressUpdate) {
-                onProgressUpdate(canMarkComplete ? 100 : completionPct, canMarkComplete);
+              if (onProgressUpdateRef.current) {
+                onProgressUpdateRef.current(canMarkComplete ? 100 : completionPct, canMarkComplete);
               }
             }
           }}
           onClick={togglePlay}
-          className="w-full h-full object-contain cursor-pointer"
+          className="absolute inset-0 z-0 w-full h-full object-contain cursor-pointer"
           playsInline
         />
       )}
@@ -890,7 +985,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
 
       {/* Automated Attendance Live Tracker Pill */}
       {lesson.enable_attendance && (
-        <div className="absolute top-4 left-4 z-25 flex items-center gap-2 pointer-events-auto">
+        <div className="absolute top-4 left-4 z-[25] flex items-center gap-2 pointer-events-auto">
           {attendanceMarked ? (
             <div className="px-3 py-1.5 rounded-full bg-emerald-600/95 text-white text-xs font-bold flex items-center gap-1.5 shadow-xl backdrop-blur-md border border-emerald-400/40 animate-in fade-in">
               <CheckCircle2 size={14} className="text-emerald-200" />
@@ -910,22 +1005,13 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Top Right Video HUD: Campus Active Badge + Voice AI Tutor Button */}
-      <div className="absolute top-4 right-4 z-25 flex items-center gap-2 pointer-events-auto">
-        <div className="px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md border border-white/10 text-[10px] font-bold text-slate-300 tracking-wider uppercase shadow-md">
-          Campus Active
-        </div>
-        {lesson.allow_ai_doubt !== false && (
-          <button
-            onClick={openVoiceTutor}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow-lg shadow-purple-900/40 border border-purple-400/30 transition-all cursor-pointer hover:scale-105 active:scale-95"
-            title="Ask Voice AI Tutor (Press 'V')"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Voice AI Tutor</span>
-          </button>
-        )}
-      </div>
+      {/* YouTube Pause Edge Masks: hide YouTube Title, Share, Watch Later Clock, More Videos, and YouTube Logo while keeping blackboard readable */}
+      {ytId && !isPlaying && (
+        <>
+          <div className="absolute top-0 inset-x-0 h-[16%] min-h-[56px] z-[14] pointer-events-none bg-gradient-to-b from-black via-black/95 to-transparent" />
+          <div className="absolute bottom-0 inset-x-0 h-[28%] min-h-[112px] z-[14] pointer-events-none bg-gradient-to-t from-black via-black via-65% to-transparent" />
+        </>
+      )}
 
       {/* Attendance Celebration Modal Overlay */}
       {showAttendanceCelebration && (
@@ -954,9 +1040,9 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
       {!isPlaying && !activeInteraction && (
         <div 
           onClick={togglePlay}
-          className="absolute inset-0 z-15 flex items-center justify-center bg-black/40 cursor-pointer backdrop-blur-[2px] transition pointer-events-auto"
+          className="absolute inset-0 z-[15] flex items-center justify-center bg-black/25 cursor-pointer transition pointer-events-auto"
         >
-          <div className="w-18 h-18 rounded-full bg-blue-600/90 text-white flex items-center justify-center shadow-2xl hover:scale-110 hover:bg-blue-500 transition border border-white/20">
+          <div className="w-20 h-20 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-2xl ring-8 ring-slate-950/95 hover:scale-105 hover:bg-blue-500 transition border border-white/25">
             <Play size={32} className="translate-x-0.5 fill-white" />
           </div>
         </div>
@@ -964,8 +1050,8 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
 
 
 
-      {/* Unified Interactive Multi-Layer Scrubber Bar with Checkpoints (Only Timeline Bar) */}
-      <div className="relative z-20 p-3 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-1.5 opacity-95 group-hover:opacity-100 transition pointer-events-auto">
+      {/* Unified Interactive Multi-Layer Scrubber Bar with Checkpoints (Docked Bottom Bar) */}
+      <div className="absolute bottom-0 inset-x-0 z-20 p-3 bg-gradient-to-t from-black/95 via-black/80 to-transparent space-y-1.5 opacity-95 group-hover:opacity-100 transition pointer-events-auto">
         
         {/* Scrubber Rail */}
         <div 
@@ -983,7 +1069,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
           {/* Interactive Checkpoint Markers */}
           {localInteractions.map((inter) => {
             if (inter.status !== 'active' || !durationSec) return null;
-            const isCompleted = inter.student_response?.is_correct !== undefined;
+            const isCompleted = Boolean(inter.student_response);
             // In suspense mode, hide uncompleted / upcoming checkpoints so student is in suspense
             if (shouldHideCheckpoints && !isCompleted) return null;
 
@@ -1001,6 +1087,14 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
                 onMouseLeave={() => setHoveredMarker(null)}
                 onClick={(e) => {
                   e.stopPropagation();
+                  const isUnlocked =
+                    !isStudentView ||
+                    isCompleted ||
+                    inter.timestamp_ms <= maxWatchedMsRef.current + 1500;
+                  if (!isUnlocked) {
+                    notifySeekBlocked('Watch up to this timestamp to unlock this checkpoint.');
+                    return;
+                  }
                   jumpToMs(inter.timestamp_ms, true);
                   setActiveInteraction(inter);
                 }}
@@ -1014,7 +1108,7 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
           })}
 
           {/* Hover Tooltip Preview */}
-          {hoveredMarker && (!shouldHideCheckpoints || hoveredMarker.student_response?.is_correct !== undefined) && (
+          {hoveredMarker && (!shouldHideCheckpoints || Boolean(hoveredMarker.student_response)) && (
             <div 
               style={{ left: `${((hoveredMarker.timestamp_ms / 1000) / (durationSec || 1)) * 100}%` }}
               className="absolute bottom-6 -translate-x-1/2 px-2.5 py-1 bg-zinc-900/95 border border-zinc-700 text-[11px] text-white font-semibold rounded-md shadow-2xl pointer-events-none whitespace-nowrap z-30"
@@ -1177,13 +1271,33 @@ export const InteractiveVideoPlayer: React.FC<InteractiveVideoPlayerProps> = ({
 
       </div>
 
+      {/* Linear Watch-Gating Notice Pill */}
+      {seekGuardNotice && (
+        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-amber-950/95 border border-amber-400/50 text-amber-100 text-xs font-bold flex items-center gap-2 shadow-2xl backdrop-blur-md pointer-events-none animate-in fade-in duration-150 whitespace-nowrap max-w-[90%]">
+          <AlertCircle size={14} className="text-amber-400 shrink-0" />
+          <span className="truncate">{seekGuardNotice}</span>
+        </div>
+      )}
+
       {/* Active Modal Interaction Checkpoint (Quiz / Poll / Hotspot / Branch) */}
       {activeInteraction && (
         <InteractionOverlay
           interaction={activeInteraction}
           lessonId={lesson.id}
           onClose={() => {
+            const closedInter = activeInteraction;
             setActiveInteraction(null);
+            if (
+              isStudentView &&
+              closedInter &&
+              closedInter.is_required &&
+              !closedInter.student_response
+            ) {
+              const rewindMs = Math.max(0, closedInter.timestamp_ms - 3000);
+              jumpToMs(rewindMs, true);
+              notifySeekBlocked('Complete this required checkpoint before continuing past it.');
+              return;
+            }
             // Resume video playback after checkpoint completion
             if (ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === 'function') {
               try { ytPlayerRef.current.playVideo(); } catch (e) {}

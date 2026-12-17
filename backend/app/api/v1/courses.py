@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc, or_
+from sqlalchemy import select, or_
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
 
@@ -10,7 +10,6 @@ from app.models.user import User
 from app.models.category import Category
 from app.models.course import Course
 from app.models.section import CourseSection
-from app.models.lecture import Lecture
 from app.models.enrollment import Enrollment
 from app.models.certificate import Review
 from app.schemas.course import (

@@ -1,6 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional
-from datetime import date, datetime
+from datetime import date
 
 class CertificateResponse(BaseModel):
     id: int

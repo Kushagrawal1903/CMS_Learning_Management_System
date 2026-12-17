@@ -75,7 +75,7 @@ export const InstructorStudio: React.FC = () => {
       return;
     }
     fetchStudioData();
-  }, [user]);
+  }, [user?.id]);
 
   const handleCreateNewCourse = async (e: React.FormEvent) => {
     e.preventDefault();

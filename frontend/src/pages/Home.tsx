@@ -39,6 +39,11 @@ export const Home: React.FC = () => {
   const [selectedLevel, setSelectedLevel] = useState<string>('ALL');
 
   useEffect(() => {
+    setSelectedCategory(searchParams.get('category') || '');
+    setSearchQuery(searchParams.get('q') || '');
+  }, [searchParams]);
+
+  useEffect(() => {
     fetchInitialData();
   }, []);
 
@@ -151,19 +156,26 @@ export const Home: React.FC = () => {
     : defaultFeatured;
   */
 
-  const featuredCoursesToDisplay = courses
-    .filter((c) => c.slug?.toLowerCase() === 'toc' || c.title?.trim().toLowerCase() === 'toc')
-    .map((c) => ({
+  const featuredCoursesToDisplay = courses.map((c) => {
+    const mins = c.total_duration_minutes || 0;
+    const durationLabel = mins >= 60
+      ? `${(mins / 60).toFixed(1).replace(/\.0$/, '')}h`
+      : mins > 0
+      ? `${mins}m`
+      : `${c.total_lectures || 0} lectures`;
+
+    return {
       id: c.id,
       title: c.title,
       slug: c.slug,
-      level: c.level === 'ALL' ? 'Beginner' : c.level.charAt(0) + c.level.slice(1).toLowerCase(),
-      hours: `${(c.total_lectures || 8) * 1.5}h`,
+      level: c.level === 'ALL' ? 'All Levels' : c.level.charAt(0) + c.level.slice(1).toLowerCase(),
+      hours: durationLabel,
       rating: c.rating_avg || 4.8,
       thumbnail_url: c.thumbnail_url || 'https://images.unsplash.com/photo-1498050108023-c5249f4df085?w=600',
       is_free: c.is_free,
-      price: c.discounted_price || c.price
-    }));
+      price: c.discounted_price > 0 ? c.discounted_price : c.price
+    };
+  });
 
   return (
     <div className="min-h-screen bg-[#FDFBF7] flex flex-col justify-between">
@@ -370,7 +382,30 @@ export const Home: React.FC = () => {
               */}
             </div>
 
-            {/* 4 Cards Full Width Grid */}
+            {/* Courses Grid */}
+            {loading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 animate-pulse">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="bg-slate-100 rounded-2xl h-64 border border-slate-200" />
+                ))}
+              </div>
+            ) : featuredCoursesToDisplay.length === 0 ? (
+              <div className="py-12 text-center space-y-2">
+                <BookOpen className="h-9 w-9 text-slate-300 mx-auto" />
+                <p className="text-sm font-bold text-slate-700">No published courses found</p>
+                {(searchQuery || selectedCategory || selectedLevel !== 'ALL') && (
+                  <button
+                    onClick={() => {
+                      setSearchParams({});
+                      setSelectedLevel('ALL');
+                    }}
+                    className="px-4 py-1.5 bg-[#C84B26] text-white text-xs font-bold rounded-xl"
+                  >
+                    Clear Filters
+                  </button>
+                )}
+              </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
               {featuredCoursesToDisplay.map((c) => (
                 <Link
@@ -421,6 +456,7 @@ export const Home: React.FC = () => {
                 </Link>
               ))}
             </div>
+            )}
 
           </div>
         </section>

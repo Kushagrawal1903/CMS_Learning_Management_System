@@ -10,7 +10,8 @@ class UserRegisterRequest(BaseModel):
     role: Optional[str] = "STUDENT"
 
 class UserLoginRequest(BaseModel):
-    email: EmailStr
+    email: Optional[str] = None
+    username: Optional[str] = None
     password: str
 
 class TokenResponse(BaseModel):

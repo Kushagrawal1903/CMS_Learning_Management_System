@@ -3,7 +3,7 @@ import {
   Mic, Volume2, X, Sparkles, AlertCircle, ArrowRight, Play, Check
 } from 'lucide-react';
 import { 
-  askAiDoubt, transcribeVoiceAudio, getAiCreditBalance, 
+  askAiDoubt, getAiCreditBalance, 
   AiCreditBalanceData 
 } from '../../services/interactiveApi';
 
@@ -156,9 +156,19 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
         };
 
         recognition.onerror = (e: any) => {
-          if (e.error === 'not-allowed') {
-            setState('ERROR');
+          if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+          if (silenceTimeoutRef.current) clearTimeout(silenceTimeoutRef.current);
+          setState('ERROR');
+          if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
             setErrorMessage('Mic access denied');
+          } else if (e.error === 'no-speech') {
+            setErrorMessage('No speech detected. Try again.');
+          } else if (e.error === 'audio-capture') {
+            setErrorMessage('No microphone found');
+          } else if (e.error === 'network') {
+            setErrorMessage('Speech recognition network error');
+          } else {
+            setErrorMessage(`Voice error: ${e.error || 'unavailable'}`);
           }
         };
 
@@ -170,39 +180,10 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
       }
     }
 
-    // Fallback: MediaRecorder
-    navigator.mediaDevices?.getUserMedia({ audio: true })
-      .then((stream) => {
-        const mediaRecorder = new MediaRecorder(stream);
-        audioChunksRef.current = [];
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunksRef.current.push(e.data);
-        };
-
-        mediaRecorder.onstop = async () => {
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' });
-          try {
-            const res = await transcribeVoiceAudio(audioBlob);
-            if (res.data?.data?.text) {
-              handleProcessDoubt(res.data.data.text);
-            } else {
-              setState('ERROR');
-              setErrorMessage('No voice detected');
-            }
-          } catch (err) {
-            setState('ERROR');
-            setErrorMessage('Transcription error');
-          }
-        };
-
-        mediaRecorder.start();
-        mediaRecorderRef.current = mediaRecorder;
-      })
-      .catch(() => {
-        setState('ERROR');
-        setErrorMessage('Mic access denied');
-      });
+    // Browser does not support Web Speech API
+    if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+    setState('ERROR');
+    setErrorMessage('Voice mic requires Chrome/Edge Web Speech support. Use Ask AI Doubt drawer to type.');
   };
 
   const handleDoneSpeaking = (manualText?: string) => {
@@ -350,7 +331,7 @@ export const VoiceAiTutorOverlay: React.FC<VoiceAiTutorOverlayProps> = ({
   };
 
   return (
-    <div className="absolute bottom-14 sm:bottom-16 right-3 sm:right-5 z-30 pointer-events-auto select-none flex items-end">
+    <div className="absolute bottom-16 sm:bottom-[4.5rem] right-3 sm:right-5 z-30 pointer-events-auto select-none flex items-end">
       
       {/* 1. IDLE STATE: Floating Mic Pill */}
       {!isOpen && (

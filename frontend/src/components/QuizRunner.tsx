@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { 
   Clock, 
   HelpCircle, 
@@ -26,12 +27,17 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState<Record<number, number>>({});
+  const [answers, setAnswers] = useState<Record<number, number | number[]>>({});
+  const answersRef = useRef<Record<number, number | number[]>>({});
+  answersRef.current = answers;
   const [timeLeftSeconds, setTimeLeftSeconds] = useState(900); // 15 mins default
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [result, setResult] = useState<QuizSubmissionResponse | null>(null);
 
   useEffect(() => {
+    setResult(null);
+    setAnswers({});
+    setCurrentIndex(0);
     fetchQuiz();
   }, [quizId]);
 
@@ -66,8 +72,16 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
     return () => clearInterval(interval);
   }, [quiz, result]);
 
-  const handleSelectOption = (questionId: number, optionId: number) => {
-    setAnswers((prev) => ({ ...prev, [questionId]: optionId }));
+  const handleSelectOption = (questionId: number, optionId: number, questionType?: string) => {
+    setAnswers((prev) => {
+      if (questionType === 'MCQ_MULTI') {
+        const current = Array.isArray(prev[questionId]) ? (prev[questionId] as number[]) : [];
+        const exists = current.includes(optionId);
+        const nextList = exists ? current.filter((id) => id !== optionId) : [...current, optionId];
+        return { ...prev, [questionId]: nextList };
+      }
+      return { ...prev, [questionId]: optionId };
+    });
   };
 
   const handleSubmitQuiz = async () => {
@@ -75,7 +89,7 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
     try {
       setIsSubmitting(true);
       const res = await api.post(`/quizzes/${quizId}/submit`, {
-        answers: answers
+        answers: answersRef.current
       });
       setResult(res.data);
 
@@ -163,14 +177,12 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
                 </div>
               </div>
 
-              <a
-                href={`/verify/${result.certificate_hash}`}
-                target="_blank"
-                rel="noreferrer"
+              <Link
+                to={`/verify/${result.certificate_hash}`}
                 className="px-5 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl shadow-lg transition-all flex items-center gap-2 whitespace-nowrap"
               >
                 <Sparkles className="h-4 w-4" /> View Certificate
-              </a>
+              </Link>
             </div>
           </div>
         )}
@@ -238,9 +250,22 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
   }
 
   // ACTIVE QUIZ RUNNER
+  if (!quiz.questions || quiz.questions.length === 0) {
+    return (
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center text-white max-w-2xl mx-auto space-y-3">
+        <HelpCircle className="h-10 w-10 text-amber-400 mx-auto" />
+        <h3 className="text-lg font-bold">{quiz.title}</h3>
+        <p className="text-xs text-slate-400">No questions have been added to this assessment yet.</p>
+      </div>
+    );
+  }
+
   const currentQuestion = quiz.questions[currentIndex];
-  const selectedOptionId = answers[currentQuestion.id];
-  const answeredCount = Object.keys(answers).length;
+  const selectedVal = answers[currentQuestion.id];
+  const isMulti = currentQuestion.question_type === 'MCQ_MULTI';
+  const answeredCount = Object.values(answers).filter((v) =>
+    Array.isArray(v) ? v.length > 0 : v !== undefined
+  ).length;
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-10 text-white max-w-3xl mx-auto shadow-2xl">
@@ -261,10 +286,11 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
         </div>
       </div>
 
-      {/* Question Progress Dots */}
+        {/* Question Progress Dots */}
       <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-2">
         {quiz.questions.map((q, idx) => {
-          const isAnswered = answers[q.id] !== undefined;
+          const ans = answers[q.id];
+          const isAnswered = Array.isArray(ans) ? ans.length > 0 : ans !== undefined;
           const isCurrent = idx === currentIndex;
           return (
             <button
@@ -296,12 +322,14 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
         {/* Options List */}
         <div className="space-y-3">
           {currentQuestion.options.map((opt) => {
-            const isSelected = selectedOptionId === opt.id;
+            const isSelected = isMulti
+              ? Array.isArray(selectedVal) && selectedVal.includes(opt.id)
+              : selectedVal === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => handleSelectOption(currentQuestion.id, opt.id)}
+                onClick={() => handleSelectOption(currentQuestion.id, opt.id, currentQuestion.question_type)}
                 className={`w-full text-left p-4 rounded-2xl border transition-all flex items-center justify-between ${
                   isSelected
                     ? 'bg-orange-500/10 border-orange-500 text-white shadow-lg shadow-orange-500/10 ring-1 ring-orange-500'
@@ -310,7 +338,7 @@ export const QuizRunner: React.FC<Props> = ({ quizId, onClose, onSuccess }) => {
               >
                 <span className="text-sm font-medium">{opt.option_text}</span>
                 <div
-                  className={`h-5 w-5 rounded-full border flex items-center justify-center transition-all ${
+                  className={`h-5 w-5 ${isMulti ? 'rounded-md' : 'rounded-full'} border flex items-center justify-center transition-all ${
                     isSelected
                       ? 'border-orange-500 bg-orange-500 text-white'
                       : 'border-slate-600'

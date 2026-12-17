@@ -75,26 +75,36 @@ class LearningAiGateway:
         lecture_title: str,
         video_duration_seconds: int = 600,
         transcript_text: Optional[str] = None,
-        target_quiz_count: int = 3
+        target_quiz_count: int = 3,
+        api_key: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
         Uses Gemini to generate checkpoint slots with multiple question variants per slot.
         """
+        dur_sec = max(60, int(video_duration_seconds or 600))
+        dur_ms = dur_sec * 1000
+        slot_target = max(1, int(target_quiz_count or 3))
+        target_slot_ms = [round((idx * dur_ms) / (slot_target + 1)) for idx in range(1, slot_target + 1)]
+        schedule_hint = ", ".join(
+            f"Slot {idx + 1}: {ts_ms} ms ({ts_ms // 60000:02d}:{(ts_ms // 1000) % 60:02d})"
+            for idx, ts_ms in enumerate(target_slot_ms)
+        )
+
         system_prompt = (
             "You are an expert pedagogy and interactive video assessment AI for higher education courses.\n"
             "Given a lecture title, duration, and optional transcript, generate interactive checkpoint milestones.\n"
-            "Group questions into distinct Checkpoint Slots across the video duration.\n"
-            "For each Checkpoint Slot, generate 2-3 variant questions (Variant A, Variant B, Variant C) so students receive randomized delivery.\n"
+            "Distribute Checkpoint Slots evenly across the FULL video duration from early to late (not clustered at the beginning).\n"
+            "For each Checkpoint Slot, generate 2-3 variant questions (Variant A, Variant B, Variant C) sharing the EXACT same timestamp_ms for that slot.\n"
             "Output ONLY valid JSON matching this schema:\n"
             "[\n"
             "  {\n"
             "    \"checkpoint_slot\": 1,\n"
             "    \"slot_title\": \"Core Concept Milestone\",\n"
-            "    \"timestamp_ms\": 120000,\n"
+            "    \"timestamp_ms\": 300000,\n"
             "    \"variants\": [\n"
             "      {\n"
             "        \"title\": \"Checkpoint 1 - Question 1\",\n"
-            "        \"timestamp_ms\": 120000,\n"
+            "        \"timestamp_ms\": 300000,\n"
             "        \"question\": \"Question text?\",\n"
             "        \"options\": [\"Option A\", \"Option B\", \"Option C\", \"Option D\"],\n"
             "        \"correct_option_idx\": 0,\n"
@@ -105,11 +115,16 @@ class LearningAiGateway:
             "]"
         )
 
-        user_prompt = f"Lecture Title: {lecture_title}\nDuration: {video_duration_seconds} seconds.\nTarget Checkpoints: {target_quiz_count}.\n"
+        user_prompt = (
+            f"Lecture Title: {lecture_title}\n"
+            f"Total Video Duration: {dur_sec} seconds ({dur_ms} ms).\n"
+            f"Target Checkpoints: {slot_target}.\n"
+            f"Target Slot Timestamps (spread evenly across full video): {schedule_hint}.\n"
+        )
         if transcript_text:
             user_prompt += f"\nLecture Transcript Content:\n{transcript_text[:4000]}\n"
 
-        res = await self.generate_text(system_prompt, user_prompt, temperature=0.3)
+        res = await self.generate_text(system_prompt, user_prompt, temperature=0.3, api_key=api_key)
         text_resp = res.get("text", "")
 
         # Extract JSON
@@ -118,15 +133,43 @@ class LearningAiGateway:
             match = re.search(r"\[\s*\{.*\}\s*\]", text_resp, re.DOTALL)
             if match:
                 raw_json = json.loads(match.group(0))
-                for slot in raw_json:
-                    slot_num = slot.get("checkpoint_slot", 1)
+                slots_sorted = sorted(
+                    enumerate(raw_json),
+                    key=lambda item: (int(item[1].get("checkpoint_slot") or (item[0] + 1)), item[0])
+                )
+                n_slots = len(slots_sorted)
+                even_slot_ms = [round((idx * dur_ms) / (n_slots + 1)) for idx in range(1, n_slots + 1)] if n_slots else []
+
+                # Collect AI-proposed timestamps (fallback to even spacing if invalid or bunched)
+                parsed_slot_ts = []
+                for idx, (_, slot) in enumerate(slots_sorted):
+                    raw_ts = slot.get("timestamp_ms")
+                    if raw_ts is None and slot.get("variants"):
+                        raw_ts = slot["variants"][0].get("timestamp_ms")
+                    try:
+                        parsed_slot_ts.append(int(raw_ts))
+                    except (TypeError, ValueError):
+                        parsed_slot_ts.append(even_slot_ms[idx])
+
+                has_transcript = bool(transcript_text and transcript_text.strip())
+                out_of_bounds = any(ts <= 0 or ts >= dur_ms for ts in parsed_slot_ts)
+                non_increasing = any(parsed_slot_ts[i] <= parsed_slot_ts[i - 1] for i in range(1, len(parsed_slot_ts)))
+                bunched_early = (
+                    len(parsed_slot_ts) >= 2
+                    and dur_sec > 180
+                    and max(parsed_slot_ts) < int(dur_ms * 0.55)
+                )
+                should_redistribute = (not has_transcript) or out_of_bounds or non_increasing or bunched_early
+
+                for idx, (_, slot) in enumerate(slots_sorted):
+                    slot_num = idx + 1
+                    slot_ts = even_slot_ms[idx] if should_redistribute else parsed_slot_ts[idx]
                     variants = slot.get("variants", [])
                     for var in variants:
-                        var_ts = var.get("timestamp_ms", slot.get("timestamp_ms", 120000))
                         suggested_interactions.append({
                             "type": "quiz",
                             "checkpoint_slot": slot_num,
-                            "timestamp_ms": var_ts,
+                            "timestamp_ms": slot_ts,
                             "title": var.get("title", f"Checkpoint {slot_num}"),
                             "pause_on_trigger": True,
                             "is_required": True,
@@ -144,10 +187,9 @@ class LearningAiGateway:
 
         # Fallback if AI was unavailable or JSON failed to parse
         if not suggested_interactions:
-            dur = max(60, video_duration_seconds)
-            step = dur // (target_quiz_count + 1)
-            for idx in range(1, target_quiz_count + 1):
-                ts_ms = idx * step * 1000
+            step = dur_ms // (slot_target + 1)
+            for idx in range(1, slot_target + 1):
+                ts_ms = idx * step
                 # Generate 2 variants per slot
                 suggested_interactions.append({
                     "type": "quiz",
@@ -274,12 +316,12 @@ class LearningAiGateway:
             "language": language
         }
 
-    async def generate_faqs(self, lecture_title: str, count: int = 3) -> List[Dict[str, str]]:
+    async def generate_faqs(self, lecture_title: str, count: int = 3, api_key: Optional[str] = None) -> List[Dict[str, str]]:
         system_prompt = (
             f"Generate {count} essential Frequently Asked Questions (FAQs) for the course lecture '{lecture_title}'.\n"
             "Format your response as a valid JSON array of objects with keys 'question', 'answer', and 'category'."
         )
-        res = await self.generate_text(system_prompt, f"Generate {count} FAQs for {lecture_title}.", temperature=0.3)
+        res = await self.generate_text(system_prompt, f"Generate {count} FAQs for {lecture_title}.", temperature=0.3, api_key=api_key)
         text_resp = res.get("text", "")
         faqs = []
         try:

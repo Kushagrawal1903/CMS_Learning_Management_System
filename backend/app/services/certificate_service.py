@@ -1,13 +1,12 @@
-import os
 import hashlib
 import io
+import secrets
 import qrcode
-from datetime import date
+from datetime import date, datetime
 from reportlab.lib.pagesizes import landscape, A4
 from reportlab.lib import colors
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
-from reportlab.lib.units import inch
-from PIL import Image
 
 from app.core.config import settings
 
@@ -107,12 +106,12 @@ class CertificateService:
         qr_img = qr.make_image(fill_color="#0F172A", back_color="white")
 
         qr_buffer = io.BytesIO()
-        qr_img.save(qr_buffer, format="PNG")
+        qr_img.get_image().save(qr_buffer, format="PNG")
         qr_buffer.seek(0)
         
         # Draw QR Code on Left Bottom
         c.drawImage(
-            qr_buffer,
+            ImageReader(qr_buffer),
             60,
             50,
             width=70,
@@ -155,3 +154,43 @@ class CertificateService:
 
         buffer.seek(0)
         return buffer.getvalue()
+
+    @staticmethod
+    async def ensure_certificate_for_enrollment(
+        db,
+        enrollment,
+        user_id: int,
+        course_id: int,
+        grade_percentage: float = 100.0,
+    ):
+        """Idempotently creates a Certificate row for an enrollment if one does not exist."""
+        from sqlalchemy import select
+        from app.models.certificate import Certificate
+
+        existing_res = await db.execute(
+            select(Certificate).where(Certificate.enrollment_id == enrollment.id)
+        )
+        existing = existing_res.scalars().first()
+        if existing:
+            return existing
+
+        cert_no = f"CA-LMS-{course_id:03d}-{secrets.token_hex(3).upper()}"
+        verif_hash = CertificateService.generate_verification_hash(user_id, course_id, cert_no)
+        new_cert = Certificate(
+            certificate_no=cert_no,
+            enrollment_id=enrollment.id,
+            user_id=user_id,
+            course_id=course_id,
+            issue_date=date.today(),
+            grade_percentage=grade_percentage,
+            verification_hash=verif_hash,
+            pdf_url=f"/api/v1/certificates/{verif_hash}/download",
+        )
+        db.add(new_cert)
+        if enrollment.status != "COMPLETED":
+            enrollment.status = "COMPLETED"
+        if not enrollment.completed_at:
+            enrollment.completed_at = datetime.utcnow()
+        await db.commit()
+        await db.refresh(new_cert)
+        return new_cert

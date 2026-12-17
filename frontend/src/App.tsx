@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { Navbar } from './components/Navbar';
@@ -18,9 +18,22 @@ import { Register } from './pages/Register';
 import { InstructorStudio } from './pages/InstructorStudio';
 import { CourseEditor } from './pages/CourseEditor';
 import { FacultyInteractiveStudio } from './pages/FacultyInteractiveStudio';
+import { LectureAnalytics } from './pages/LectureAnalytics';
 
 const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
+
+  useEffect(() => {
+    if (location.hash) {
+      const target = document.getElementById(location.hash.slice(1));
+      if (target) {
+        target.scrollIntoView();
+        return;
+      }
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+  }, [location.pathname, location.hash]);
+
   const isPlayerView = location.pathname.startsWith('/learn/');
   const isVerifyView = location.pathname.startsWith('/verify/');
   const isSsoView = location.pathname === '/sso-redirect';
@@ -61,6 +74,7 @@ export default function App() {
             <Route path="/instructor" element={<InstructorStudio />} />
             <Route path="/instructor/courses/:courseId/edit" element={<CourseEditor />} />
             <Route path="/instructor/courses/:courseId/lectures/:lectureId/studio" element={<FacultyInteractiveStudio />} />
+            <Route path="/instructor/courses/:courseId/lectures/:lectureId/analytics" element={<LectureAnalytics />} />
           </Routes>
         </AppLayout>
       </Router>

@@ -37,7 +37,7 @@ interface LectureItem {
   id: number;
   section_id: number;
   title: string;
-  content_type: 'VIDEO' | 'ARTICLE' | 'RESOURCE';
+  content_type: 'VIDEO' | 'ARTICLE' | 'QUIZ' | 'RESOURCE';
   video_source_type?: 'LOCAL' | 'YOUTUBE' | 'NONE';
   youtube_video_id?: string;
   hls_playlist_url?: string;
@@ -49,6 +49,17 @@ interface LectureItem {
   resource_url?: string;
   is_previewable: boolean;
   sort_order: number;
+}
+
+interface QuizSummaryItem {
+  id: number;
+  course_id: number;
+  lecture_id?: number | null;
+  title: string;
+  description?: string | null;
+  passing_percentage: number;
+  time_limit_minutes: number;
+  max_attempts: number;
 }
 
 interface SectionItem {
@@ -81,6 +92,7 @@ interface CourseData {
   tags: string[];
   total_students: number;
   sections: SectionItem[];
+  quizzes?: QuizSummaryItem[];
 }
 
 export const CourseEditor: React.FC = () => {
@@ -124,7 +136,7 @@ export const CourseEditor: React.FC = () => {
   const [targetSectionId, setTargetSectionId] = useState<number | null>(null);
   const [editingLectureId, setEditingLectureId] = useState<number | null>(null);
   const [lecTitle, setLecTitle] = useState('');
-  const [lecType, setLecType] = useState<'VIDEO' | 'ARTICLE'>('VIDEO');
+  const [lecType, setLecType] = useState<'VIDEO' | 'ARTICLE' | 'QUIZ' | 'RESOURCE'>('VIDEO');
   const [lecVideoSource, setLecVideoSource] = useState<'LOCAL' | 'YOUTUBE'>('LOCAL');
   const [lecYoutube, setLecYoutube] = useState('');
   const [lecHlsUrl, setLecHlsUrl] = useState<string>('');
@@ -135,7 +147,30 @@ export const CourseEditor: React.FC = () => {
   const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
   const [lecDuration, setLecDuration] = useState<number>(600);
   const [lecArticle, setLecArticle] = useState('');
+  const [lecResourceUrl, setLecResourceUrl] = useState('');
   const [lecIsPreview, setLecIsPreview] = useState(false);
+
+  // Quiz Builder State
+  const [quizTitle, setQuizTitle] = useState('');
+  const [quizPassingPct, setQuizPassingPct] = useState(70);
+  const [quizTimeLimit, setQuizTimeLimit] = useState(15);
+  const [quizMaxAttempts, setQuizMaxAttempts] = useState(5);
+  const [quizLectureId, setQuizLectureId] = useState<number | ''>('');
+  const [quizQuestions, setQuizQuestions] = useState<
+    { question_text: string; explanation: string; options: { option_text: string; is_correct: boolean }[] }[]
+  >([
+    {
+      question_text: '',
+      explanation: '',
+      options: [
+        { option_text: '', is_correct: true },
+        { option_text: '', is_correct: false },
+        { option_text: '', is_correct: false },
+        { option_text: '', is_correct: false },
+      ],
+    },
+  ]);
+  const [creatingQuiz, setCreatingQuiz] = useState(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -192,7 +227,7 @@ export const CourseEditor: React.FC = () => {
     }
     api.get('/courses/categories').then((res) => setCategories(res.data));
     fetchCourseData();
-  }, [courseId, user]);
+  }, [courseId, user?.id]);
 
   useEffect(() => {
     if (activeTab === 'students') {
@@ -243,13 +278,15 @@ export const CourseEditor: React.FC = () => {
 
   // Toggle Publish Status
   const handleTogglePublish = async () => {
+    const prevStatus = isPublished;
+    const newStatus = !prevStatus;
     try {
-      const newStatus = !isPublished;
       setIsPublished(newStatus);
       await api.put(`/instructor/courses/${courseId}`, { is_published: newStatus });
       showToast(newStatus ? 'Course is now Live & Published!' : 'Course changed to Draft mode.');
       if (course) setCourse({ ...course, is_published: newStatus });
     } catch (err) {
+      setIsPublished(prevStatus);
       alert('Failed to update publish status');
     }
   };
@@ -312,6 +349,7 @@ export const CourseEditor: React.FC = () => {
     setIsUploadingVideo(false);
     setLecDuration(600);
     setLecArticle('');
+    setLecResourceUrl('');
     setLecIsPreview(false);
     setLectureModalOpen(true);
   };
@@ -320,7 +358,7 @@ export const CourseEditor: React.FC = () => {
     setTargetSectionId(lecture.section_id);
     setEditingLectureId(lecture.id);
     setLecTitle(lecture.title);
-    setLecType(lecture.content_type === 'ARTICLE' ? 'ARTICLE' : 'VIDEO');
+    setLecType(lecture.content_type || 'VIDEO');
     setLecVideoSource(
       lecture.video_source_type === 'YOUTUBE' 
         ? 'YOUTUBE' 
@@ -335,6 +373,7 @@ export const CourseEditor: React.FC = () => {
     setIsUploadingVideo(false);
     setLecDuration(lecture.video_duration_seconds || 600);
     setLecArticle(lecture.article_body || '');
+    setLecResourceUrl(lecture.resource_url || '');
     setLecIsPreview(lecture.is_previewable);
     setLectureModalOpen(true);
   };
@@ -353,7 +392,8 @@ export const CourseEditor: React.FC = () => {
           video_source_type: lecType === 'VIDEO' ? lecVideoSource : 'NONE',
           youtube_video_id: (lecType === 'VIDEO' && lecVideoSource === 'YOUTUBE') ? lecYoutube : null,
           video_duration_seconds: lecType === 'VIDEO' ? Number(lecDuration) : 0,
-          article_body: lecType === 'ARTICLE' ? lecArticle : null,
+          article_body: (lecType === 'ARTICLE' || lecType === 'RESOURCE') ? lecArticle : null,
+          resource_url: lecType === 'RESOURCE' ? lecResourceUrl : null,
           is_previewable: lecIsPreview
         });
         showToast('Lecture updated successfully!');
@@ -365,7 +405,8 @@ export const CourseEditor: React.FC = () => {
           video_source_type: lecType === 'VIDEO' ? lecVideoSource : 'NONE',
           youtube_video_id: (lecType === 'VIDEO' && lecVideoSource === 'YOUTUBE') ? lecYoutube : null,
           video_duration_seconds: lecType === 'VIDEO' ? Number(lecDuration) : 0,
-          article_body: lecType === 'ARTICLE' ? lecArticle : null,
+          article_body: (lecType === 'ARTICLE' || lecType === 'RESOURCE') ? lecArticle : null,
+          resource_url: lecType === 'RESOURCE' ? lecResourceUrl : null,
           is_previewable: lecIsPreview
         });
         savedLectureId = res.data.lecture_id;
@@ -407,6 +448,68 @@ export const CourseEditor: React.FC = () => {
       fetchCourseData();
     } catch (e: any) {
       alert(e.response?.data?.detail || 'Failed to delete lecture');
+    }
+  };
+
+  const handleCreateQuiz = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quizTitle.trim()) return;
+    const validQuestions = quizQuestions
+      .filter((q) => q.question_text.trim())
+      .map((q, idx) => ({
+        question_text: q.question_text.trim(),
+        question_type: 'MCQ_SINGLE',
+        points: 1,
+        explanation: q.explanation.trim() || undefined,
+        sort_order: idx + 1,
+        options: q.options.filter((o) => o.option_text.trim()),
+      }));
+    if (validQuestions.length === 0) {
+      alert('Please add at least one question with options.');
+      return;
+    }
+
+    try {
+      setCreatingQuiz(true);
+      await api.post(`/instructor/courses/${courseId}/quiz`, {
+        title: quizTitle.trim(),
+        passing_percentage: quizPassingPct,
+        time_limit_minutes: quizTimeLimit,
+        max_attempts: quizMaxAttempts,
+        lecture_id: quizLectureId ? Number(quizLectureId) : null,
+        questions: validQuestions,
+      });
+      setQuizTitle('');
+      setQuizLectureId('');
+      setQuizQuestions([
+        {
+          question_text: '',
+          explanation: '',
+          options: [
+            { option_text: '', is_correct: true },
+            { option_text: '', is_correct: false },
+            { option_text: '', is_correct: false },
+            { option_text: '', is_correct: false },
+          ],
+        },
+      ]);
+      showToast('Assessment quiz created successfully!');
+      fetchCourseData();
+    } catch (err: any) {
+      alert(err.response?.data?.detail || 'Failed to create quiz');
+    } finally {
+      setCreatingQuiz(false);
+    }
+  };
+
+  const handleDeleteQuiz = async (quizId: number) => {
+    if (!window.confirm('Delete this quiz assessment?')) return;
+    try {
+      await api.delete(`/instructor/quizzes/${quizId}`);
+      showToast('Quiz deleted');
+      fetchCourseData();
+    } catch (err: any) {
+      alert(err.response?.data?.detail || 'Failed to delete quiz');
     }
   };
 
@@ -517,6 +620,18 @@ export const CourseEditor: React.FC = () => {
           >
             <BookOpen className="h-4 w-4" />
             <span>Course Details & Pricing</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('quiz')}
+            className={`py-3 px-4 text-xs font-bold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'quiz'
+                ? 'border-[#993318] text-[#993318]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <HelpCircle className="h-4 w-4" />
+            <span>Quizzes & Assessments ({course.quizzes?.length || 0})</span>
           </button>
 
           <button
@@ -959,7 +1074,244 @@ export const CourseEditor: React.FC = () => {
           </form>
         )}
 
-        {/* ======================= TAB 3: ENROLLED STUDENTS ======================= */}
+        {/* ======================= TAB 3: QUIZZES & ASSESSMENTS ======================= */}
+        {activeTab === 'quiz' && (
+          <div className="space-y-6 max-w-4xl">
+            <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900">Course Quizzes</h3>
+                  <p className="text-xs text-slate-500">
+                    Link quizzes to QUIZ lectures or create standalone certification assessments.
+                  </p>
+                </div>
+                <span className="px-3 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-xl text-xs font-bold">
+                  {course.quizzes?.length || 0} Quizzes
+                </span>
+              </div>
+
+              {(course.quizzes || []).length === 0 ? (
+                <p className="text-xs text-slate-500 italic py-4 text-center">
+                  No quizzes created yet. Courses without quizzes automatically award certificates upon 100% lecture completion.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {(course.quizzes || []).map((qz) => (
+                    <div key={qz.id} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-4">
+                      <div>
+                        <h4 className="text-sm font-bold text-slate-900">{qz.title}</h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Pass: {qz.passing_percentage}% &bull; Time: {qz.time_limit_minutes}m &bull; Max Attempts: {qz.max_attempts}
+                          {qz.lecture_id ? ` • Linked to Lecture #${qz.lecture_id}` : ' • Course Final Quiz'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteQuiz(qz.id)}
+                        className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition"
+                        title="Delete quiz"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleCreateQuiz} className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs space-y-5">
+              <h3 className="text-base font-black text-slate-900 border-b border-slate-100 pb-3 flex items-center gap-2">
+                <HelpCircle className="h-4 w-4 text-[#993318]" /> Create New Assessment Quiz
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Quiz Title *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Final Certification Exam"
+                    value={quizTitle}
+                    onChange={(e) => setQuizTitle(e.target.value)}
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Link to QUIZ Lecture (Optional)</label>
+                  <select
+                    value={quizLectureId}
+                    onChange={(e) => setQuizLectureId(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
+                  >
+                    <option value="">Standalone Course Quiz</option>
+                    {course.sections.flatMap((s) =>
+                      s.lectures
+                        .filter((l) => l.content_type === 'QUIZ')
+                        .map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {s.title} &rarr; {l.title}
+                          </option>
+                        ))
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-4">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Passing %</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={quizPassingPct}
+                    onChange={(e) => setQuizPassingPct(Number(e.target.value))}
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Time Limit (Mins)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={quizTimeLimit}
+                    onChange={(e) => setQuizTimeLimit(Number(e.target.value))}
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Max Attempts</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={quizMaxAttempts}
+                    onChange={(e) => setQuizMaxAttempts(Number(e.target.value))}
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase text-slate-500">Questions</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQuizQuestions((prev) => [
+                        ...prev,
+                        {
+                          question_text: '',
+                          explanation: '',
+                          options: [
+                            { option_text: '', is_correct: true },
+                            { option_text: '', is_correct: false },
+                            { option_text: '', is_correct: false },
+                            { option_text: '', is_correct: false },
+                          ],
+                        },
+                      ])
+                    }
+                    className="px-3 py-1.5 bg-slate-900 text-white rounded-xl text-xs font-bold flex items-center gap-1"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Question
+                  </button>
+                </div>
+
+                {quizQuestions.map((q, qIdx) => (
+                  <div key={qIdx} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">Question {qIdx + 1}</span>
+                      {quizQuestions.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setQuizQuestions((prev) => prev.filter((_, i) => i !== qIdx))}
+                          className="text-xs text-red-600 font-bold"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Enter question prompt..."
+                      value={q.question_text}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuizQuestions((prev) => prev.map((item, i) => (i === qIdx ? { ...item, question_text: val } : item)));
+                      }}
+                      className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {q.options.map((opt, optIdx) => (
+                        <div key={optIdx} className="flex items-center gap-2 bg-white p-2 rounded-xl border border-slate-200">
+                          <input
+                            type="radio"
+                            name={`q_${qIdx}_correct`}
+                            checked={opt.is_correct}
+                            onChange={() => {
+                              setQuizQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === qIdx
+                                    ? {
+                                        ...item,
+                                        options: item.options.map((o, oi) => ({ ...o, is_correct: oi === optIdx })),
+                                      }
+                                    : item
+                                )
+                              );
+                            }}
+                          />
+                          <input
+                            type="text"
+                            required
+                            placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
+                            value={opt.option_text}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setQuizQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === qIdx
+                                    ? {
+                                        ...item,
+                                        options: item.options.map((o, oi) => (oi === optIdx ? { ...o, option_text: val } : o)),
+                                      }
+                                    : item
+                                )
+                              );
+                            }}
+                            className="flex-1 text-xs focus:outline-none"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Explanation (optional)"
+                      value={q.explanation}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuizQuestions((prev) => prev.map((item, i) => (i === qIdx ? { ...item, explanation: val } : item)));
+                      }}
+                      className="w-full p-2 bg-white border border-slate-200 rounded-xl text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="submit"
+                disabled={creatingQuiz}
+                className="px-6 py-3 bg-[#993318] hover:bg-[#822a13] text-white rounded-2xl text-xs font-bold shadow-lg flex items-center gap-2 disabled:opacity-60"
+              >
+                {creatingQuiz ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                <span>Save Assessment Quiz</span>
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* ======================= TAB 4: ENROLLED STUDENTS ======================= */}
         {activeTab === 'students' && (
           <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
             <div className="p-6 border-b border-slate-100 flex items-center justify-between">
@@ -1095,8 +1447,10 @@ export const CourseEditor: React.FC = () => {
                     onChange={(e: any) => setLecType(e.target.value)}
                     className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
                   >
-                    <option value="VIDEO">Video Lecture (YouTube)</option>
+                    <option value="VIDEO">Video Lecture</option>
                     <option value="ARTICLE">Article / Text Guide</option>
+                    <option value="QUIZ">Quiz Assessment</option>
+                    <option value="RESOURCE">Downloadable Resource</option>
                   </select>
                 </div>
 
@@ -1240,6 +1594,33 @@ export const CourseEditor: React.FC = () => {
                     </span>
                   </div>
                 </>
+              ) : lecType === 'RESOURCE' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-xs font-bold text-slate-700 block mb-1">Resource Download / Link URL</label>
+                    <input
+                      type="url"
+                      required
+                      placeholder="https://..."
+                      value={lecResourceUrl}
+                      onChange={(e) => setLecResourceUrl(e.target.value)}
+                      className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-slate-700 block mb-1">Description / Instructions (Optional)</label>
+                    <textarea
+                      rows={3}
+                      value={lecArticle}
+                      onChange={(e) => setLecArticle(e.target.value)}
+                      className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
+                    ></textarea>
+                  </div>
+                </div>
+              ) : lecType === 'QUIZ' ? (
+                <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-900">
+                  Save this lecture first, then link a Quiz to it under the <strong>Quizzes &amp; Assessments</strong> tab.
+                </div>
               ) : (
                 <div>
                   <label className="text-xs font-bold text-slate-700 block mb-1">Article Content (Markdown)</label>

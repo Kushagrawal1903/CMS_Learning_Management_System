@@ -17,7 +17,7 @@ export const Certificates: React.FC = () => {
       return;
     }
     fetchCertificates();
-  }, [user]);
+  }, [user?.id]);
 
   const fetchCertificates = async () => {
     try {

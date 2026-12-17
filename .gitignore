@@ -92,3 +92,6 @@ lerna-debug.log*
 ehthumbs.db
 Thumbs.db
 desktop.ini
+
+# Graphify knowledge graph output
+graphify-out/

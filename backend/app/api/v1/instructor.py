@@ -1,16 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc, delete
+from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
-from typing import List, Optional, Any
+from typing import List
+import os
 import re
 import shutil
-from pathlib import Path
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.models.user import User
-from app.models.category import Category
 from app.models.course import Course
 from app.models.section import CourseSection
 from app.models.lecture import Lecture
@@ -32,7 +31,7 @@ from app.schemas.instructor import (
     InstructorStudentProgressResponse,
     InstructorStatsSummary
 )
-from app.services.video_transcoder import process_video_hls, RAW_UPLOADS_DIR, check_ffmpeg_installed
+from app.services.video_transcoder import process_video_hls, RAW_UPLOADS_DIR
 
 router = APIRouter(prefix="/instructor", tags=["Instructor Studio"])
 
@@ -238,6 +237,21 @@ async def get_instructor_course_tree(
             "lectures": lectures_out
         })
 
+    # Quizzes list
+    quizzes_out = []
+    for qz in course.quizzes:
+        quizzes_out.append({
+            "id": qz.id,
+            "course_id": qz.course_id,
+            "lecture_id": qz.lecture_id,
+            "title": qz.title,
+            "description": qz.description,
+            "passing_percentage": qz.passing_percentage,
+            "time_limit_minutes": qz.time_limit_minutes,
+            "max_attempts": qz.max_attempts,
+            "created_at": qz.created_at
+        })
+
     # Student count & revenue
     s_count_res = await db.execute(
         select(func.count(Enrollment.id)).where(Enrollment.course_id == course.id)
@@ -266,6 +280,7 @@ async def get_instructor_course_tree(
         "tags": course.tags or [],
         "total_students": total_students,
         "sections": sections_out,
+        "quizzes": quizzes_out,
         "created_at": course.created_at,
         "updated_at": course.updated_at
     }
@@ -279,13 +294,8 @@ async def create_course(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
-    # Automatically elevate role if student is authoring
-    if current_user.role == "STUDENT":
-        current_user.role = "INSTRUCTOR"
-        await db.commit()
-
     # Generate unique slug
-    base_slug = re.sub(r'[^a-zA-Z0-9]+', '-', payload.title.lower()).strip('-')
+    base_slug = re.sub(r'[^a-zA-Z0-9]+', '-', payload.title.lower()).strip('-') or "course"
     slug = base_slug
     counter = 1
     while True:
@@ -517,7 +527,7 @@ async def add_lecture(
         video_thumbnail_url=payload.video_thumbnail_url,
         video_status="READY",
         video_processing_progress=100,
-        video_duration_seconds=payload.video_duration_seconds or 600,
+        video_duration_seconds=(payload.video_duration_seconds or 600) if payload.content_type == "VIDEO" else (payload.video_duration_seconds or 0),
         article_body=payload.article_body,
         resource_url=payload.resource_url,
         is_previewable=payload.is_previewable,
@@ -793,3 +803,24 @@ async def create_course_quiz(
     
     await db.commit()
     return {"message": "Quiz created successfully with questions", "quiz_id": quiz.id}
+
+
+@router.delete("/quizzes/{quiz_id}")
+async def delete_course_quiz(
+    quiz_id: int,
+    current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
+    db: AsyncSession = Depends(get_db)
+):
+    q_res = await db.execute(
+        select(Quiz).where(Quiz.id == quiz_id).options(selectinload(Quiz.course))
+    )
+    quiz = q_res.scalars().first()
+    if not quiz:
+        raise HTTPException(status_code=404, detail="Quiz not found")
+
+    if current_user.role != "ADMIN" and quiz.course.instructor_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    await db.delete(quiz)
+    await db.commit()
+    return {"message": "Quiz deleted successfully"}

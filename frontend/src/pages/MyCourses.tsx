@@ -26,7 +26,7 @@ export const MyCourses: React.FC = () => {
       return;
     }
     fetchMyCourses();
-  }, [user]);
+  }, [user?.id]);
 
   const fetchMyCourses = async () => {
     try {

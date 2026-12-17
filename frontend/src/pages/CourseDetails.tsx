@@ -293,7 +293,16 @@ export const CourseDetails: React.FC = () => {
           <div className="lg:col-span-4 lg:-mt-32 relative z-30">
             <div className="bg-white rounded-3xl p-6 shadow-2xl border border-slate-200 sticky top-24">
               {/* Thumbnail / Trailer */}
-              <div className="relative aspect-video rounded-2xl overflow-hidden mb-6 bg-black shadow-md group">
+              <div
+                onClick={() => {
+                  if (course.preview_video_url) {
+                    setPreviewVideoUrl(course.preview_video_url);
+                  } else {
+                    handleEnrollOrBuy();
+                  }
+                }}
+                className="relative aspect-video rounded-2xl overflow-hidden mb-6 bg-black shadow-md group cursor-pointer"
+              >
                 <img
                   src={course.thumbnail_url || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800'}
                   alt={course.title}
@@ -313,16 +322,18 @@ export const CourseDetails: React.FC = () => {
                 ) : (
                   <div className="flex items-baseline gap-3">
                     <span className="text-3xl font-black text-slate-900">
-                      ₹{course.discounted_price || course.price}
+                      ₹{course.discounted_price > 0 ? course.discounted_price : course.price}
                     </span>
                     {course.discounted_price > 0 && course.discounted_price < course.price && (
-                      <span className="text-base text-slate-400 line-through">
-                        ₹{course.price}
-                      </span>
+                      <>
+                        <span className="text-base text-slate-400 line-through">
+                          ₹{course.price}
+                        </span>
+                        <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
+                          {Math.round(((course.price - course.discounted_price) / course.price) * 100)}% OFF
+                        </span>
+                      </>
                     )}
-                    <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
-                      {Math.round(((course.price - course.discounted_price) / course.price) * 100)}% OFF
-                    </span>
                   </div>
                 )}
                 <p className="text-[11px] text-slate-500 mt-1">One-time payment &bull; Full lifetime access</p>
@@ -376,6 +387,49 @@ export const CourseDetails: React.FC = () => {
 
         </div>
       </div>
+
+      {/* Preview Video Modal */}
+      {previewVideoUrl && (
+        <div
+          onClick={() => setPreviewVideoUrl(null)}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden max-w-3xl w-full shadow-2xl"
+          >
+            <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between text-white">
+              <span className="text-xs font-bold uppercase tracking-wider text-orange-400">
+                Course Preview: {course.title}
+              </span>
+              <button
+                onClick={() => setPreviewVideoUrl(null)}
+                className="text-slate-400 hover:text-white text-sm font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="aspect-video bg-black">
+              {(() => {
+                const match = previewVideoUrl.match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i);
+                const ytId = match ? match[1] : (/^[a-zA-Z0-9_-]{11}$/.test(previewVideoUrl.trim()) ? previewVideoUrl.trim() : null);
+                if (ytId) {
+                  return (
+                    <iframe
+                      src={`https://www.youtube.com/embed/${ytId}?autoplay=1`}
+                      title="Course Preview"
+                      className="w-full h-full border-0"
+                      allow="autoplay; encrypted-media"
+                      allowFullScreen
+                    />
+                  );
+                }
+                return <video src={previewVideoUrl} controls autoPlay className="w-full h-full" />;
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

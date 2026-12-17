@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { 
   ArrowLeft, Sparkles, HelpCircle, FileText, BarChart2, 
   Trash2, Layers, Shuffle, CheckCircle2, 
@@ -8,7 +8,7 @@ import {
 import { api } from '../api/client';
 import { 
   getInteractiveLecture, updateLectureSettings, 
-  InteractiveLesson, Interaction, FaqItem, getLectureAnalytics 
+  InteractiveLesson, Interaction, FaqItem 
 } from '../services/interactiveApi';
 import { InteractiveVideoPlayer } from '../components/learning/InteractiveVideoPlayer';
 import { TimelineEditor } from '../components/learning/TimelineEditor';
@@ -18,6 +18,7 @@ import { exportLecturePdf } from '../lib/exportLecturePdf';
 
 export const FacultyInteractiveStudio: React.FC = () => {
   const { courseId, lectureId } = useParams<{ courseId: string; lectureId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const lecId = Number(lectureId);
 
@@ -26,19 +27,22 @@ export const FacultyInteractiveStudio: React.FC = () => {
   const [faqs, setFaqs] = useState<FaqItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [currentVideoTimeMs, setCurrentVideoTimeMs] = useState(0);
-  const [seekToMs, setSeekToMs] = useState<number | null>(null);
+  const [seekToMs, setSeekToMs] = useState<number | null>(() => {
+    const t = searchParams.get('t');
+    return t !== null && !Number.isNaN(Number(t)) ? Number(t) : null;
+  });
+  const [seekNonce, setSeekNonce] = useState(0);
+  const [liveDurationSec, setLiveDurationSec] = useState<number>(0);
+  const syncedDurationRef = useRef<number | null>(null);
 
   // Modals & Panels
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [isFaqModalOpen, setIsFaqModalOpen] = useState(false);
-  const [isAnalyticsModalOpen, setIsAnalyticsModalOpen] = useState(false);
-  const [analyticsData, setAnalyticsData] = useState<any>(null);
 
   // Interactive settings state
   const [showCheckpointsToStudents, setShowCheckpointsToStudents] = useState<boolean>(true);
   const [randomizePool, setRandomizePool] = useState<boolean>(false);
   const [enableAttendance, setEnableAttendance] = useState<boolean>(false);
-  const [lectureStatus, setLectureStatus] = useState<string>('Published');
   const [savingSettings, setSavingSettings] = useState(false);
 
   const fetchStudioData = async () => {
@@ -115,15 +119,8 @@ export const FacultyInteractiveStudio: React.FC = () => {
     }
   };
 
-  const handleOpenAnalytics = async () => {
-    try {
-      const res = await getLectureAnalytics(lecId);
-      setAnalyticsData(res.data?.data);
-      setIsAnalyticsModalOpen(true);
-    } catch (err) {
-      console.error('Error fetching analytics:', err);
-      alert('Could not fetch analytics.');
-    }
+  const handleOpenAnalytics = () => {
+    navigate(`/instructor/courses/${courseId}/lectures/${lectureId}/analytics`);
   };
 
   const handleExportPdf = () => {
@@ -133,6 +130,23 @@ export const FacultyInteractiveStudio: React.FC = () => {
       interactions
     });
   };
+
+  const handlePlayerDurationChange = (dur: number) => {
+    const rounded = Math.round(dur);
+    if (rounded <= 0) return;
+    setLiveDurationSec(rounded);
+    if (
+      lesson &&
+      Math.abs((lesson.duration_seconds || 0) - rounded) > 2 &&
+      syncedDurationRef.current !== rounded
+    ) {
+      syncedDurationRef.current = rounded;
+      setLesson((prev) => (prev ? { ...prev, duration_seconds: rounded } : prev));
+      api.put(`/instructor/lectures/${lecId}`, { video_duration_seconds: rounded }).catch(() => {});
+    }
+  };
+
+  const effectiveDurationSec = liveDurationSec > 0 ? liveDurationSec : (lesson?.duration_seconds || 600);
 
   // Group count
   const slotCount = useMemo(() => {
@@ -231,17 +245,15 @@ export const FacultyInteractiveStudio: React.FC = () => {
               <span>Attendance ({enableAttendance ? 'Active' : 'Off'})</span>
             </button>
 
-            {/* STATUS: Published dropdown (Matches Screenshot 2) */}
-            <button
-              type="button"
-              onClick={() => setLectureStatus(lectureStatus === 'Published' ? 'Draft' : 'Published')}
+            {/* Course Editor Shortcut */}
+            <Link
+              to={`/instructor/courses/${courseId}/edit`}
               className="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition flex items-center gap-1.5 shadow-2xs"
-              title="Toggle published status"
+              title="Manage course publish status & curriculum"
             >
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              <span>STATUS: {lectureStatus}</span>
-              <ChevronDown className="h-3 w-3 text-emerald-600" />
-            </button>
+              <span>Course Editor</span>
+            </Link>
 
             {/* Delete Lecture Button (Matches Screenshot 2) */}
             <button
@@ -267,6 +279,8 @@ export const FacultyInteractiveStudio: React.FC = () => {
             interactions={interactions}
             initialPositionMs={0}
             seekToTimestampMs={seekToMs}
+            seekNonce={seekNonce}
+            onDurationChange={handlePlayerDurationChange}
             onTimeUpdate={(ms) => setCurrentVideoTimeMs(ms)}
             isStudentView={false}
           />
@@ -360,11 +374,14 @@ export const FacultyInteractiveStudio: React.FC = () => {
         <section>
           <TimelineEditor
             lectureId={lecId}
-            durationSeconds={lesson.duration_seconds || 600}
+            durationSeconds={effectiveDurationSec}
             currentVideoTimeMs={currentVideoTimeMs}
             interactions={interactions}
             onRefreshInteractions={fetchStudioData}
-            onSeekToTimestamp={(ms) => setSeekToMs(ms)}
+            onSeekToTimestamp={(ms) => {
+              setSeekToMs(ms);
+              setSeekNonce((n) => n + 1);
+            }}
             showCheckpointsToStudents={showCheckpointsToStudents}
             onToggleShowCheckpoints={handleToggleSuspense}
             randomizePool={randomizePool}
@@ -378,7 +395,7 @@ export const FacultyInteractiveStudio: React.FC = () => {
       {isAiModalOpen && (
         <AiConversionModal
           lectureId={lecId}
-          videoDurationSeconds={lesson.duration_seconds}
+          videoDurationSeconds={effectiveDurationSec}
           isOpen={isAiModalOpen}
           onClose={() => setIsAiModalOpen(false)}
           onSuccess={fetchStudioData}
@@ -393,56 +410,6 @@ export const FacultyInteractiveStudio: React.FC = () => {
           onClose={() => setIsFaqModalOpen(false)}
           onCountChange={(count) => fetchStudioData()}
         />
-      )}
-
-      {/* Analytics Modal */}
-      {isAnalyticsModalOpen && analyticsData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
-          <div className="relative w-full max-w-lg bg-white border border-slate-200 rounded-3xl shadow-2xl p-6 space-y-6">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <BarChart2 className="h-5 w-5 text-[#993318]" />
-                <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
-                  Learner Analytics
-                </h3>
-              </div>
-              <button
-                onClick={() => setIsAnalyticsModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
-              >
-                &times;
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100">
-                <span className="text-[11px] font-bold text-slate-400 uppercase">Total Submissions</span>
-                <p className="text-xl font-black text-slate-900 mt-1">{analyticsData.total_answers_submitted}</p>
-              </div>
-              <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-100">
-                <span className="text-[11px] font-bold text-emerald-600 uppercase">Accuracy Rate</span>
-                <p className="text-xl font-black text-emerald-950 mt-1">{analyticsData.accuracy_rate_pct}%</p>
-              </div>
-              <div className="p-4 bg-indigo-50 rounded-2xl border border-indigo-100">
-                <span className="text-[11px] font-bold text-indigo-600 uppercase">Correct Answers</span>
-                <p className="text-xl font-black text-indigo-950 mt-1">{analyticsData.correct_answers}</p>
-              </div>
-              <div className="p-4 bg-orange-50 rounded-2xl border border-orange-100">
-                <span className="text-[11px] font-bold text-[#993318] uppercase">Average Score</span>
-                <p className="text-xl font-black text-[#993318] mt-1">{analyticsData.average_score} pts</p>
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                onClick={() => setIsAnalyticsModalOpen(false)}
-                className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
       )}
 
     </div>

@@ -1,15 +1,16 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
-from typing import Dict, Any, List, Optional
+from typing import Dict, List
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.models.user import User
 from app.models.lecture import Lecture
 from app.models.section import CourseSection
-from app.models.course import Course
+from app.models.enrollment import Enrollment, LectureProgress
 from app.models.interactive import (
     LectureInteraction,
     LectureStudentResponse,
@@ -18,7 +19,6 @@ from app.models.interactive import (
     LectureAiDoubt,
     LectureFaq
 )
-from app.models.enrollment import Enrollment, LectureProgress
 from app.schemas.interactive import (
     InteractionCreateRequest,
     InteractionUpdateRequest,
@@ -31,9 +31,32 @@ from app.schemas.interactive import (
     ProgressSyncRequest
 )
 from app.services.ai_gateway import ai_gateway
-from app.services.sampling_engine import stratified_sample_questions
+from app.services.sampling_engine import filter_and_sample_student_interactions
+from app.services.progress_service import (
+    check_required_checkpoints_met,
+    recalculate_enrollment_progress,
+)
 
 router = APIRouter(prefix="/interactive", tags=["Interactive Learning Engine"])
+
+
+async def _get_owned_lecture(
+    db: AsyncSession, lecture_id: int, current_user: User
+) -> Lecture:
+    """Fetches a lecture and verifies the caller is an ADMIN or the course's instructor."""
+    res = await db.execute(
+        select(Lecture)
+        .where(Lecture.id == lecture_id)
+        .options(selectinload(Lecture.section).selectinload(CourseSection.course))
+    )
+    lecture = res.scalars().first()
+    if not lecture:
+        raise HTTPException(status_code=404, detail="Lecture not found")
+
+    course = lecture.section.course if lecture.section else None
+    if current_user.role != "ADMIN" and (not course or course.instructor_id != current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to modify this lecture")
+    return lecture
 
 # ----------------------------------------------------
 # 1. LECTURE DETAIL & SETTINGS
@@ -65,7 +88,7 @@ async def get_interactive_lecture(
     # Fetch student responses if not instructor
     responses_map = {}
     progress_info = None
-    if not is_instructor:
+    if not is_instructor and course:
         resp_q = select(LectureStudentResponse).where(
             LectureStudentResponse.lecture_id == lecture_id,
             LectureStudentResponse.user_id == current_user.id
@@ -79,10 +102,11 @@ async def get_interactive_lecture(
                 "time_spent_seconds": r.time_spent_seconds
             }
 
-        # Fetch progress
+        # Fetch progress (exclude REVOKED enrollments)
         enrollment_q = select(Enrollment).where(
             Enrollment.user_id == current_user.id,
-            Enrollment.course_id == course.id
+            Enrollment.course_id == course.id,
+            Enrollment.status.in_(["ACTIVE", "COMPLETED"])
         )
         enr_res = await db.execute(enrollment_q)
         enr = enr_res.scalars().first()
@@ -115,12 +139,16 @@ async def get_interactive_lecture(
         }
         raw_interactions.append(item_dict)
 
-    # If student view & randomized pool is enabled, run stratified sampling
+    # For student view, filter out inactive items and apply stratified sampling when randomize_pool is enabled
     final_interactions = raw_interactions
-    if not is_instructor and lecture.randomize_pool:
-        target_count = lecture.questions_per_student or 5
-        seed = f"user_{current_user.id}_lec_{lecture_id}"
-        final_interactions = stratified_sample_questions(raw_interactions, target_count, seed)
+    if not is_instructor:
+        final_interactions = filter_and_sample_student_interactions(
+            interactions=raw_interactions,
+            randomize_pool=bool(lecture.randomize_pool),
+            questions_per_student=lecture.questions_per_student or 5,
+            user_id=current_user.id,
+            lecture_id=lecture_id,
+        )
 
     # Format video URL and source
     video_url = ""
@@ -128,6 +156,13 @@ async def get_interactive_lecture(
         video_url = f"https://www.youtube.com/watch?v={lecture.youtube_video_id}"
     elif lecture.hls_playlist_url:
         video_url = lecture.hls_playlist_url
+
+    attendance_marked = bool(
+        progress_info
+        and lecture.enable_attendance
+        and lecture.attendance_threshold_seconds
+        and progress_info.watch_time_seconds >= lecture.attendance_threshold_seconds
+    )
 
     lesson_data = {
         "id": lecture.id,
@@ -151,7 +186,19 @@ async def get_interactive_lecture(
         "enable_attendance": lecture.enable_attendance,
         "attendance_threshold_seconds": lecture.attendance_threshold_seconds,
         "my_completion_percentage": float(progress_info.completion_percentage) if progress_info else 0.0,
-        "my_last_watched_ms": progress_info.last_watched_ms if progress_info else 0
+        "my_last_watched_ms": progress_info.last_watched_ms if progress_info else 0,
+        "my_max_watched_ms": progress_info.max_watched_ms if progress_info else 0,
+        "my_watch_time_seconds": progress_info.watch_time_seconds if progress_info else 0,
+        "my_attendance_marked": attendance_marked,
+        "my_is_completed": progress_info.is_completed if progress_info else False,
+        "student_progress": {
+            "last_watched_ms": progress_info.last_watched_ms,
+            "max_watched_ms": progress_info.max_watched_ms,
+            "watch_time_seconds": progress_info.watch_time_seconds,
+            "completion_percentage": float(progress_info.completion_percentage),
+            "is_completed": progress_info.is_completed,
+            "attendance_marked": attendance_marked,
+        } if progress_info else None,
     }
 
     faqs_data = [
@@ -177,10 +224,7 @@ async def update_lecture_settings(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
-    res = await db.execute(select(Lecture).where(Lecture.id == lecture_id))
-    lecture = res.scalars().first()
-    if not lecture:
-        raise HTTPException(status_code=404, detail="Lecture not found")
+    lecture = await _get_owned_lecture(db, lecture_id, current_user)
 
     if payload.show_checkpoints_to_students is not None:
         lecture.show_checkpoints_to_students = payload.show_checkpoints_to_students
@@ -210,6 +254,8 @@ async def create_interaction(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
+    await _get_owned_lecture(db, payload.lecture_id, current_user)
+
     interaction = LectureInteraction(
         lecture_id=payload.lecture_id,
         type=payload.type,
@@ -252,6 +298,8 @@ async def update_interaction(
     if not interaction:
         raise HTTPException(status_code=404, detail="Interaction not found")
 
+    await _get_owned_lecture(db, interaction.lecture_id, current_user)
+
     if payload.title is not None:
         interaction.title = payload.title
     if payload.timestamp_ms is not None:
@@ -293,6 +341,8 @@ async def delete_interaction(
     interaction = res.scalars().first()
     if not interaction:
         raise HTTPException(status_code=404, detail="Interaction not found")
+
+    await _get_owned_lecture(db, interaction.lecture_id, current_user)
 
     await db.delete(interaction)
     await db.commit()
@@ -367,17 +417,21 @@ async def convert_lecture_ai(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
-    res = await db.execute(select(Lecture).where(Lecture.id == payload.lecture_id))
-    lecture = res.scalars().first()
-    if not lecture:
-        raise HTTPException(status_code=404, detail="Lecture not found")
+    lecture = await _get_owned_lecture(db, payload.lecture_id, current_user)
 
-    duration = payload.video_duration_seconds or lecture.video_duration_seconds or 600
+    if payload.video_duration_seconds and payload.video_duration_seconds > 0:
+        duration = payload.video_duration_seconds
+        if lecture.video_duration_seconds != duration:
+            lecture.video_duration_seconds = duration
+            await db.commit()
+    else:
+        duration = lecture.video_duration_seconds or 600
     suggested = await ai_gateway.convert_transcript_to_interactions(
         lecture_title=lecture.title,
         video_duration_seconds=duration,
         transcript_text=payload.transcript_text,
-        target_quiz_count=payload.target_quiz_count
+        target_quiz_count=payload.target_quiz_count,
+        api_key=current_user.ai_api_key
     )
 
     return {
@@ -483,6 +537,8 @@ async def add_lecture_faq(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
+    await _get_owned_lecture(db, lecture_id, current_user)
+
     faq = LectureFaq(
         lecture_id=lecture_id,
         question=payload.question,
@@ -503,6 +559,7 @@ async def delete_lecture_faq(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
+    await _get_owned_lecture(db, lecture_id, current_user)
     res = await db.execute(select(LectureFaq).where(LectureFaq.id == faq_id, LectureFaq.lecture_id == lecture_id))
     faq = res.scalars().first()
     if not faq:
@@ -519,12 +576,13 @@ async def generate_lecture_faqs(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
-    res = await db.execute(select(Lecture).where(Lecture.id == lecture_id))
-    lecture = res.scalars().first()
-    if not lecture:
-        raise HTTPException(status_code=404, detail="Lecture not found")
+    lecture = await _get_owned_lecture(db, lecture_id, current_user)
 
-    faqs = await ai_gateway.generate_faqs(lecture_title=lecture.title, count=payload.count)
+    faqs = await ai_gateway.generate_faqs(
+        lecture_title=lecture.title,
+        count=payload.count,
+        api_key=current_user.ai_api_key
+    )
     created_list = []
     for f in faqs:
         new_faq = LectureFaq(
@@ -567,7 +625,11 @@ async def sync_learning_progress(
 
     course_id = lecture.section.course_id
     enr_res = await db.execute(
-        select(Enrollment).where(Enrollment.user_id == current_user.id, Enrollment.course_id == course_id)
+        select(Enrollment).where(
+            Enrollment.user_id == current_user.id,
+            Enrollment.course_id == course_id,
+            Enrollment.status.in_(["ACTIVE", "COMPLETED"])
+        )
     )
     enr = enr_res.scalars().first()
     if not enr:
@@ -596,32 +658,19 @@ async def sync_learning_progress(
     if progress:
         watch_sec = max(progress.watch_time_seconds, watch_sec)
 
-    dur_sec = lecture.video_duration_seconds or (dur_ms // 1000) or 0
+    dur_sec = (dur_ms // 1000) or lecture.video_duration_seconds or 0
     threshold_sec = lecture.attendance_threshold_seconds or int(dur_sec * 0.8)
     watch_time_met = (dur_sec == 0) or (watch_sec >= threshold_sec)
 
-    # Check required interactions
-    req_q = select(LectureInteraction.id).where(
-        LectureInteraction.lecture_id == target_lecture_id,
-        LectureInteraction.is_required == True,
-        LectureInteraction.status == "active"
-    )
-    req_res = await db.execute(req_q)
-    req_ids = set(req_res.scalars().all())
+    checkpoints_met = await check_required_checkpoints_met(db, target_lecture_id, current_user.id)
 
-    checkpoints_met = True
-    if req_ids:
-        resp_q = select(LectureStudentResponse.interaction_id).where(
-            LectureStudentResponse.lecture_id == target_lecture_id,
-            LectureStudentResponse.user_id == current_user.id,
-            LectureStudentResponse.interaction_id.in_(req_ids)
-        )
-        resp_res = await db.execute(resp_q)
-        answered_ids = set(resp_res.scalars().all())
-        if not req_ids.issubset(answered_ids):
-            checkpoints_met = False
+    if lecture.content_type == "VIDEO":
+        is_completed = watch_time_met and checkpoints_met
+    elif lecture.content_type in ("ARTICLE", "RESOURCE"):
+        is_completed = True
+    else:
+        is_completed = bool(payload.is_completed)
 
-    is_completed = (watch_time_met and checkpoints_met) if lecture.content_type == "VIDEO" else (payload.is_completed or True)
     completion_pct = min(100.0, round((watch_sec / dur_sec) * 100, 2)) if dur_sec > 0 else (100.0 if is_completed else 0.0)
 
     if progress:
@@ -632,6 +681,7 @@ async def sync_learning_progress(
         progress.completion_percentage = max(float(progress.completion_percentage), completion_pct)
         if is_completed:
             progress.is_completed = True
+        await db.commit()
     else:
         progress = LectureProgress(
             enrollment_id=enr.id,
@@ -643,21 +693,43 @@ async def sync_learning_progress(
             completion_percentage=completion_pct
         )
         db.add(progress)
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            prog_res = await db.execute(
+                select(LectureProgress).where(
+                    LectureProgress.enrollment_id == enr.id,
+                    LectureProgress.lecture_id == target_lecture_id
+                )
+            )
+            progress = prog_res.scalars().first()
+            if progress:
+                progress.last_watched_ms = curr_ms
+                if curr_ms > progress.max_watched_ms:
+                    progress.max_watched_ms = curr_ms
+                progress.watch_time_seconds = max(progress.watch_time_seconds, watch_sec)
+                progress.completion_percentage = max(float(progress.completion_percentage), completion_pct)
+                if is_completed:
+                    progress.is_completed = True
+                await db.commit()
 
-    await db.commit()
+    course_pct, is_course_completed = await recalculate_enrollment_progress(db, enr, lecture.section.course)
 
     attendance_marked = False
     if lecture.enable_attendance and lecture.attendance_threshold_seconds:
-        if progress.watch_time_seconds >= lecture.attendance_threshold_seconds:
+        if progress and progress.watch_time_seconds >= lecture.attendance_threshold_seconds:
             attendance_marked = True
 
     return {
         "status": "success",
         "data": {
-            "completion_percentage": float(progress.completion_percentage),
-            "is_completed": progress.is_completed,
+            "completion_percentage": float(progress.completion_percentage) if progress else 0.0,
+            "is_completed": progress.is_completed if progress else False,
             "attendance_marked": attendance_marked,
-            "watch_time_seconds": progress.watch_time_seconds
+            "watch_time_seconds": progress.watch_time_seconds if progress else 0,
+            "course_progress_percentage": course_pct,
+            "is_course_completed": is_course_completed,
         }
     }
 
@@ -672,28 +744,257 @@ async def get_lecture_analytics(
     current_user: User = Depends(require_role("INSTRUCTOR", "ADMIN")),
     db: AsyncSession = Depends(get_db)
 ):
-    # Total responses count & average score
-    scores_res = await db.execute(
-        select(
-            func.count(LectureStudentResponse.id),
-            func.avg(LectureStudentResponse.score),
-            func.sum(func.case((LectureStudentResponse.is_correct == True, 1), else_=0))
-        ).where(LectureStudentResponse.lecture_id == lecture_id)
-    )
-    total_answers, avg_score, correct_answers = scores_res.first()
+    lecture = await _get_owned_lecture(db, lecture_id, current_user)
+    course = lecture.section.course if lecture.section else None
 
-    total_answers = total_answers or 0
-    avg_score = float(avg_score or 0.0)
-    correct_answers = correct_answers or 0
+    # 1. Fetch all active interactions for this lecture
+    inter_res = await db.execute(
+        select(LectureInteraction)
+        .where(
+            LectureInteraction.lecture_id == lecture_id,
+            LectureInteraction.status == "active"
+        )
+        .order_by(LectureInteraction.timestamp_ms.asc(), LectureInteraction.id.asc())
+    )
+    interactions = inter_res.scalars().all()
+
+    # 2. Fetch all student responses for this lecture
+    resp_res = await db.execute(
+        select(LectureStudentResponse)
+        .where(LectureStudentResponse.lecture_id == lecture_id)
+    )
+    responses = resp_res.scalars().all()
+
+    total_answers = len(responses)
+    correct_answers = sum(1 for r in responses if r.is_correct is True)
+    avg_score = (sum(float(r.score or 0.0) for r in responses) / total_answers) if total_answers > 0 else 0.0
+    avg_response_time = (sum(int(r.time_spent_seconds or 0) for r in responses) / total_answers) if total_answers > 0 else 0.0
     accuracy_rate = round((correct_answers / total_answers * 100), 1) if total_answers > 0 else 0.0
+
+    # 3. Fetch enrolled learners + their progress on this lecture
+    enrollments = []
+    if course:
+        enr_res = await db.execute(
+            select(Enrollment)
+            .where(
+                Enrollment.course_id == course.id,
+                Enrollment.status.in_(["ACTIVE", "COMPLETED"])
+            )
+            .options(selectinload(Enrollment.user))
+            .order_by(Enrollment.enrolled_at.desc())
+        )
+        enrollments = enr_res.scalars().all()
+
+    enr_ids = [e.id for e in enrollments]
+    prog_by_enr = {}
+    if enr_ids:
+        prog_res = await db.execute(
+            select(LectureProgress).where(
+                LectureProgress.lecture_id == lecture_id,
+                LectureProgress.enrollment_id.in_(enr_ids)
+            )
+        )
+        for p in prog_res.scalars().all():
+            prog_by_enr[p.enrollment_id] = p
+
+    # 4. Fetch AI doubts for this lecture
+    doubts_res = await db.execute(
+        select(LectureAiDoubt)
+        .where(LectureAiDoubt.lecture_id == lecture_id)
+        .options(selectinload(LectureAiDoubt.user))
+        .order_by(LectureAiDoubt.created_at.desc())
+    )
+    doubts = doubts_res.scalars().all()
+
+    # Group responses & doubts by user_id and interaction_id
+    resp_by_user: Dict[int, List[LectureStudentResponse]] = {}
+    resp_by_inter: Dict[int, List[LectureStudentResponse]] = {}
+    for r in responses:
+        resp_by_user.setdefault(r.user_id, []).append(r)
+        resp_by_inter.setdefault(r.interaction_id, []).append(r)
+
+    doubts_by_user: Dict[int, int] = {}
+    for d in doubts:
+        doubts_by_user[d.user_id] = doubts_by_user.get(d.user_id, 0) + 1
+
+    # 5. Build per-student breakdown & overview aggregates
+    dur_sec = lecture.video_duration_seconds or 0
+    dur_ms = dur_sec * 1000
+    att_threshold = lecture.attendance_threshold_seconds or 0
+
+    students_out = []
+    active_viewers = 0
+    completed_learners = 0
+    attendance_qualified = 0
+    watch_times = []
+    completion_pcts = []
+    reached_pcts = []
+
+    for enr in enrollments:
+        u = enr.user
+        if not u:
+            continue
+        p = prog_by_enr.get(enr.id)
+        watch_sec = int(p.watch_time_seconds or 0) if p else 0
+        max_ms = int(p.max_watched_ms or 0) if p else 0
+        comp_pct = float(p.completion_percentage or 0.0) if p else 0.0
+        is_comp = bool(p.is_completed) if p else False
+        u_resps = resp_by_user.get(u.id, [])
+        u_doubts = doubts_by_user.get(u.id, 0)
+
+        has_activity = watch_sec > 0 or max_ms > 0 or is_comp or len(u_resps) > 0
+        if has_activity:
+            active_viewers += 1
+            watch_times.append(watch_sec)
+            completion_pcts.append(min(100.0, comp_pct))
+            if is_comp:
+                reached_pct = 100.0
+            elif dur_ms > 0:
+                reached_pct = min(100.0, max(comp_pct, (max_ms / dur_ms) * 100.0))
+            else:
+                reached_pct = min(100.0, comp_pct)
+            reached_pcts.append(reached_pct)
+
+        if is_comp:
+            completed_learners += 1
+
+        att_ok = bool(lecture.enable_attendance and att_threshold > 0 and watch_sec >= att_threshold)
+        if att_ok:
+            attendance_qualified += 1
+
+        students_out.append({
+            "user_id": u.id,
+            "full_name": u.full_name,
+            "email": u.email,
+            "user_code": u.college_computer_code,
+            "watch_time_seconds": watch_sec,
+            "max_watched_ms": max_ms,
+            "completion_percentage": round(min(100.0, comp_pct), 1),
+            "is_completed": is_comp,
+            "attendance_marked": att_ok,
+            "checkpoints_answered": len(u_resps),
+            "checkpoints_correct": sum(1 for r in u_resps if r.is_correct is True),
+            "total_score": round(sum(float(r.score or 0.0) for r in u_resps), 2),
+            "ai_doubts_count": u_doubts,
+            "last_watched_at": p.last_watched_at.isoformat() if (p and p.last_watched_at) else None,
+        })
+
+    total_enrolled = len(students_out)
+    completion_rate_pct = round((completed_learners / total_enrolled * 100), 1) if total_enrolled > 0 else 0.0
+    avg_watch_sec = int(sum(watch_times) / len(watch_times)) if watch_times else 0
+    avg_comp_pct = round(sum(completion_pcts) / len(completion_pcts), 1) if completion_pcts else 0.0
+
+    # 6. Build Retention / Drop-off Funnel across active viewers
+    denom = max(1, active_viewers)
+    retention_buckets = [
+        {
+            "label": "Started (0–25%)",
+            "reached_count": sum(1 for pct in reached_pcts if pct > 0),
+            "reached_pct": round((sum(1 for pct in reached_pcts if pct > 0) / denom) * 100, 1) if active_viewers else 0.0,
+        },
+        {
+            "label": "25%+",
+            "reached_count": sum(1 for pct in reached_pcts if pct >= 25),
+            "reached_pct": round((sum(1 for pct in reached_pcts if pct >= 25) / denom) * 100, 1) if active_viewers else 0.0,
+        },
+        {
+            "label": "50%+",
+            "reached_count": sum(1 for pct in reached_pcts if pct >= 50),
+            "reached_pct": round((sum(1 for pct in reached_pcts if pct >= 50) / denom) * 100, 1) if active_viewers else 0.0,
+        },
+        {
+            "label": "75%+",
+            "reached_count": sum(1 for pct in reached_pcts if pct >= 75),
+            "reached_pct": round((sum(1 for pct in reached_pcts if pct >= 75) / denom) * 100, 1) if active_viewers else 0.0,
+        },
+        {
+            "label": "Completed",
+            "reached_count": completed_learners,
+            "reached_pct": round((completed_learners / denom) * 100, 1) if active_viewers else 0.0,
+        },
+    ]
+
+    # 7. Checkpoint-by-checkpoint accuracy & option distribution
+    checkpoints_out = []
+    for inter in interactions:
+        cfg = inter.config_json or {}
+        options = cfg.get("options") or []
+        correct_idx = cfg.get("correct_option_idx", 0)
+        i_resps = resp_by_inter.get(inter.id, [])
+        i_attempts = len(i_resps)
+        i_correct = sum(1 for r in i_resps if r.is_correct is True)
+        i_avg_time = round(sum(int(r.time_spent_seconds or 0) for r in i_resps) / i_attempts, 1) if i_attempts > 0 else 0.0
+
+        counts_by_idx: Dict[int, int] = {}
+        for r in i_resps:
+            sel = (r.response_json or {}).get("selected_option")
+            if isinstance(sel, int):
+                counts_by_idx[sel] = counts_by_idx.get(sel, 0) + 1
+
+        option_stats = [
+            {
+                "index": idx,
+                "label": str(opt_text),
+                "count": counts_by_idx.get(idx, 0),
+                "is_correct": (idx == correct_idx),
+            }
+            for idx, opt_text in enumerate(options)
+        ]
+
+        checkpoints_out.append({
+            "interaction_id": inter.id,
+            "title": inter.title or f"Slot {inter.checkpoint_slot}",
+            "question": cfg.get("question", inter.title or ""),
+            "checkpoint_slot": inter.checkpoint_slot,
+            "timestamp_ms": inter.timestamp_ms,
+            "type": inter.type,
+            "attempts": i_attempts,
+            "correct_count": i_correct,
+            "accuracy_pct": round((i_correct / i_attempts) * 100, 1) if i_attempts > 0 else 0.0,
+            "avg_time_spent_seconds": i_avg_time,
+            "option_stats": option_stats,
+        })
+
+    # 8. AI Doubt Hotspots
+    doubts_out = [
+        {
+            "id": d.id,
+            "student_name": d.user.full_name if d.user else "Student",
+            "user_code": d.user.college_computer_code if d.user else None,
+            "video_timestamp_ms": d.video_timestamp_ms,
+            "question": d.question,
+            "answer": d.answer,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        }
+        for d in doubts[:20]
+    ]
 
     return {
         "status": "success",
         "data": {
             "lecture_id": lecture_id,
+            "lecture_title": lecture.title,
             "total_answers_submitted": total_answers,
             "accuracy_rate_pct": accuracy_rate,
             "average_score": round(avg_score, 2),
-            "correct_answers": correct_answers
+            "correct_answers": correct_answers,
+            "overview": {
+                "total_enrolled": total_enrolled,
+                "active_viewers": active_viewers,
+                "completed_learners": completed_learners,
+                "completion_rate_pct": completion_rate_pct,
+                "attendance_qualified": attendance_qualified,
+                "enable_attendance": bool(lecture.enable_attendance),
+                "attendance_threshold_seconds": att_threshold,
+                "avg_watch_time_seconds": avg_watch_sec,
+                "avg_completion_pct": avg_comp_pct,
+                "video_duration_seconds": dur_sec,
+                "avg_response_time_seconds": round(avg_response_time, 1),
+                "total_ai_doubts": len(doubts),
+            },
+            "retention_buckets": retention_buckets,
+            "checkpoints": checkpoints_out,
+            "ai_doubts": doubts_out,
+            "students": students_out,
         }
     }

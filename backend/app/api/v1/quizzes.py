@@ -1,17 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
-from datetime import datetime, date
-import random
+from datetime import datetime
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.user import User
 from app.models.course import Course
-from app.models.quiz import Quiz, QuizQuestion, QuizOption
-from app.models.enrollment import Enrollment, QuizAttempt
-from app.models.certificate import Certificate
+from app.models.quiz import Quiz, QuizQuestion
+from app.models.enrollment import Enrollment, LectureProgress, QuizAttempt
 from app.schemas.quiz import (
     QuizDetailResponse,
     QuizQuestionResponse,
@@ -43,11 +41,12 @@ async def get_quiz_detail(
     if not quiz:
         raise HTTPException(status_code=404, detail="Quiz not found")
 
-    # Check enrollment
+    # Check enrollment (exclude REVOKED)
     enr_res = await db.execute(
         select(Enrollment).where(
             Enrollment.user_id == current_user.id,
-            Enrollment.course_id == quiz.course_id
+            Enrollment.course_id == quiz.course_id,
+            Enrollment.status.in_(["ACTIVE", "COMPLETED"])
         )
     )
     enrollment = enr_res.scalars().first()
@@ -126,7 +125,8 @@ async def submit_quiz_attempt(
     enr_res = await db.execute(
         select(Enrollment).where(
             Enrollment.user_id == current_user.id,
-            Enrollment.course_id == quiz.course_id
+            Enrollment.course_id == quiz.course_id,
+            Enrollment.status.in_(["ACTIVE", "COMPLETED"])
         ).options(selectinload(Enrollment.certificate))
     )
     enrollment = enr_res.scalars().first()
@@ -150,11 +150,27 @@ async def submit_quiz_attempt(
     question_results = []
 
     for q in quiz.questions:
-        selected_opt_id = payload.answers.get(q.id) or payload.answers.get(str(q.id))
-        correct_opt = next((opt for opt in q.options if opt.is_correct), None)
-        correct_opt_id = correct_opt.id if correct_opt else 0
+        if q.id in payload.answers:
+            raw_selected = payload.answers[q.id]
+        elif str(q.id) in payload.answers:
+            raw_selected = payload.answers[str(q.id)]
+        else:
+            raw_selected = None
 
-        is_correct = (selected_opt_id == correct_opt_id) if selected_opt_id is not None else False
+        correct_opts = [opt.id for opt in q.options if opt.is_correct]
+
+        if q.question_type == "MCQ_MULTI":
+            selected_list = raw_selected if isinstance(raw_selected, list) else ([raw_selected] if raw_selected is not None else [])
+            is_correct = bool(correct_opts) and set(selected_list) == set(correct_opts)
+            selected_out = selected_list if raw_selected is not None else None
+            correct_out = correct_opts
+        else:
+            selected_id = raw_selected[0] if isinstance(raw_selected, list) and raw_selected else (raw_selected if isinstance(raw_selected, int) else None)
+            correct_opt_id = correct_opts[0] if correct_opts else 0
+            is_correct = (selected_id == correct_opt_id) if selected_id is not None else False
+            selected_out = selected_id
+            correct_out = correct_opt_id
+
         if is_correct:
             correct_count += 1
 
@@ -162,8 +178,8 @@ async def submit_quiz_attempt(
             QuizQuestionResult(
                 question_id=q.id,
                 question_text=q.question_text,
-                selected_option_id=selected_opt_id,
-                correct_option_id=correct_opt_id,
+                selected_option_id=selected_out,
+                correct_option_id=correct_out,
                 is_correct=is_correct,
                 explanation=q.explanation
             )
@@ -187,38 +203,44 @@ async def submit_quiz_attempt(
     await db.commit()
     await db.refresh(attempt)
 
+    # Mark linked quiz lecture completed if passed
+    if is_passed and quiz.lecture_id:
+        lp_res = await db.execute(
+            select(LectureProgress).where(
+                LectureProgress.enrollment_id == enrollment.id,
+                LectureProgress.lecture_id == quiz.lecture_id
+            )
+        )
+        lp = lp_res.scalars().first()
+        if lp:
+            lp.is_completed = True
+            lp.completion_percentage = 100.0
+        else:
+            db.add(LectureProgress(
+                enrollment_id=enrollment.id,
+                lecture_id=quiz.lecture_id,
+                is_completed=True,
+                watch_time_seconds=0,
+                completion_percentage=100.0
+            ))
+        await db.commit()
+
     # Certificate Generation Trigger
     certificate_unlocked = False
     cert_hash = None
 
     if is_passed and quiz.course.has_certificate:
-        # Check if cert already exists
-        if not enrollment.certificate:
-            cert_no = f"CA-LMS-{quiz.course.id:03d}-{random.randint(10000, 99999)}"
-            verif_hash = CertificateService.generate_verification_hash(current_user.id, quiz.course.id, cert_no)
-            
-            new_cert = Certificate(
-                certificate_no=cert_no,
-                enrollment_id=enrollment.id,
-                user_id=current_user.id,
-                course_id=quiz.course.id,
-                issue_date=date.today(),
-                grade_percentage=score_pct,
-                verification_hash=verif_hash,
-                pdf_url=f"/api/v1/certificates/{verif_hash}/download"
-            )
-            db.add(new_cert)
-            enrollment.status = "COMPLETED"
-            enrollment.progress_percentage = 100
-            enrollment.completed_at = datetime.utcnow()
-            await db.commit()
-            await db.refresh(new_cert)
-
-            certificate_unlocked = True
-            cert_hash = verif_hash
-        else:
-            certificate_unlocked = True
-            cert_hash = enrollment.certificate.verification_hash
+        cert = await CertificateService.ensure_certificate_for_enrollment(
+            db=db,
+            enrollment=enrollment,
+            user_id=current_user.id,
+            course_id=quiz.course.id,
+            grade_percentage=score_pct
+        )
+        enrollment.progress_percentage = 100
+        await db.commit()
+        certificate_unlocked = True
+        cert_hash = cert.verification_hash
 
     return QuizSubmissionResponse(
         quiz_id=quiz.id,

@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from typing import Optional
 
 from app.core.database import get_db
 from app.core.security import (
@@ -10,7 +9,7 @@ from app.core.security import (
     get_password_hash,
     create_access_token,
     create_refresh_token,
-    decode_access_token
+    decode_refresh_token
 )
 from app.core.dependencies import get_current_user
 from app.models.user import User
@@ -67,14 +66,27 @@ async def register_user(payload: UserRegisterRequest, db: AsyncSession = Depends
 
 @router.post("/login", response_model=TokenResponse)
 async def login_user(payload: UserLoginRequest, db: AsyncSession = Depends(get_db)):
-    email_clean = payload.email.lower().strip()
-    result = await db.execute(select(User).where(User.email == email_clean))
+    identifier = (payload.username or payload.email or "").strip()
+    if not identifier:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="User code or email is required"
+        )
+
+    if identifier.isdigit():
+        result = await db.execute(
+            select(User).where(User.college_computer_code == int(identifier))
+        )
+    else:
+        result = await db.execute(
+            select(User).where(User.email == identifier.lower())
+        )
     user = result.scalars().first()
 
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password"
+            detail="Invalid user code/email or password"
         )
     
     if not user.is_active:
@@ -95,7 +107,7 @@ async def login_user(payload: UserLoginRequest, db: AsyncSession = Depends(get_d
 
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh_token(payload: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
-    decoded = decode_access_token(payload.refresh_token)
+    decoded = decode_refresh_token(payload.refresh_token)
     if not decoded:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -140,12 +152,12 @@ async def sso_erp_exchange(payload: SSOTokenExchangeRequest, db: AsyncSession = 
     enrollment_no = sso_data.get("enrollment_no")
     sso_role = sso_data.get("role") or "STUDENT"
 
-    # Check if user with comp_code or email exists
-    result = await db.execute(
-        select(User).where(
-            (User.college_computer_code == comp_code) | (User.email == email)
-        )
-    )
+    # Check if user with comp_code (when valid non-zero) or email exists
+    lookup_cond = (User.email == email)
+    if comp_code is not None and comp_code != 0:
+        lookup_cond = (User.college_computer_code == comp_code) | (User.email == email)
+
+    result = await db.execute(select(User).where(lookup_cond))
     user = result.scalars().first()
 
     if not user:
@@ -156,7 +168,7 @@ async def sso_erp_exchange(payload: SSOTokenExchangeRequest, db: AsyncSession = 
             full_name=full_name,
             role=sso_role if sso_role in ['STUDENT', 'INSTRUCTOR', 'ADMIN'] else 'STUDENT',
             is_college_student=True,
-            college_computer_code=comp_code,
+            college_computer_code=comp_code if (comp_code is not None and comp_code != 0) else None,
             college_enrollment_no=enrollment_no
         )
         db.add(user)
@@ -166,11 +178,7 @@ async def sso_erp_exchange(payload: SSOTokenExchangeRequest, db: AsyncSession = 
         except IntegrityError:
             # Race condition: another concurrent request already inserted this user
             await db.rollback()
-            result = await db.execute(
-                select(User).where(
-                    (User.college_computer_code == comp_code) | (User.email == email)
-                )
-            )
+            result = await db.execute(select(User).where(lookup_cond))
             user = result.scalars().first()
             if not user:
                 raise HTTPException(

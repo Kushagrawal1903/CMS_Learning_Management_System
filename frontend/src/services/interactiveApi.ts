@@ -53,6 +53,7 @@ export interface InteractiveLesson {
   attendance_threshold_seconds: number;
   my_completion_percentage?: number;
   my_last_watched_ms?: number;
+  my_max_watched_ms?: number;
   my_watch_time_seconds?: number;
   my_attendance_marked?: boolean;
   my_is_completed?: boolean;

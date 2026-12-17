@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
   GraduationCap, 
@@ -19,6 +19,17 @@ export const Navbar: React.FC = () => {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setIsDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,7 +75,7 @@ export const Navbar: React.FC = () => {
                 Campus<span className="text-[#C84B26]">Active</span>
               </span>
               <span className="text-[9px] font-extrabold text-[#C84B26] tracking-widest uppercase block">
-                SKILL ACADEMY
+                Institute of Engineering & Science
               </span>
             </div>
           </Link>
@@ -123,7 +134,7 @@ export const Navbar: React.FC = () => {
               )}
 
               {/* User Dropdown */}
-              <div className="relative">
+              <div className="relative" ref={dropdownRef}>
                 <button
                   onClick={() => setIsDropdownOpen(!isDropdownOpen)}
                   className="flex items-center gap-2 p-1 rounded-full hover:bg-slate-100 transition-colors"
@@ -147,13 +158,17 @@ export const Navbar: React.FC = () => {
                     <div className="px-4 py-3 border-b border-slate-100">
                       <p className="text-sm font-bold text-slate-900 truncate">{user.full_name}</p>
                       <p className="text-xs text-slate-500 truncate">{user.email}</p>
-                      {user.is_college_student ? (
+                      {user.role === 'ADMIN' || user.role === 'INSTRUCTOR' ? (
+                        <span className="inline-block mt-1 text-[11px] font-semibold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full">
+                          👨‍🏫 {user.role === 'ADMIN' ? 'Administrator' : 'Faculty / Instructor'}
+                        </span>
+                      ) : user.is_college_student ? (
                         <span className="inline-block mt-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
                           🎓 Verified College Student
                         </span>
                       ) : (
-                        <span className="inline-block mt-1 text-[11px] font-semibold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full">
-                          👨‍🏫 {user.role === 'ADMIN' ? 'Administrator' : 'Faculty / Instructor'}
+                        <span className="inline-block mt-1 text-[11px] font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full">
+                          Learner
                         </span>
                       )}
                     </div>

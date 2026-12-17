@@ -38,6 +38,25 @@ export const InteractionOverlay: React.FC<InteractionOverlayProps> = ({
   );
   const [submitting, setSubmitting] = useState(false);
 
+  // Reset local answer state whenever switching to a different interaction
+  useEffect(() => {
+    const nextCfg = interaction.config_json || {};
+    setSelectedOption(interaction.student_response?.response?.selected_option ?? null);
+    setSubmitted(!!interaction.student_response);
+    const prevCorrect =
+      interaction.student_response?.is_correct !== undefined &&
+      interaction.student_response?.is_correct !== null
+        ? Boolean(interaction.student_response.is_correct)
+        : null;
+    setIsCorrect(prevCorrect);
+    setFeedback(
+      prevCorrect !== null
+        ? nextCfg.explanation || (prevCorrect ? 'Correct answer!' : 'Incorrect answer.')
+        : ''
+    );
+    setSubmitting(false);
+  }, [interaction.id]);
+
 
   // Allow closing via Escape key
   useEffect(() => {

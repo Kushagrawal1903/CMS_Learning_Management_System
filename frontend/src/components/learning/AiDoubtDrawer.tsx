@@ -8,6 +8,7 @@ interface AiDoubtDrawerProps {
   lectureId: number;
   currentTimestampMs: number;
   isOpen: boolean;
+  initialQuestion?: string;
   onClose: () => void;
   onJumpToTimestamp: (timestampMs: number) => void;
 }
@@ -16,12 +17,19 @@ export const AiDoubtDrawer: React.FC<AiDoubtDrawerProps> = ({
   lectureId,
   currentTimestampMs,
   isOpen,
+  initialQuestion,
   onClose,
   onJumpToTimestamp
 }) => {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
-  const [history, setHistory] = useState<{ q: string; a: string; timeStr: string }[]>([]);
+  const [history, setHistory] = useState<{ q: string; a: string; timeStr: string; timestampMs: number }[]>([]);
+
+  React.useEffect(() => {
+    if (isOpen && initialQuestion) {
+      setQuestion(initialQuestion);
+    }
+  }, [isOpen, initialQuestion]);
 
   const formatTime = (ms: number) => {
     const mins = Math.floor(ms / 60000);
@@ -46,13 +54,14 @@ export const AiDoubtDrawer: React.FC<AiDoubtDrawerProps> = ({
       });
 
       const answer = res.data?.data?.answer || 'I could not generate an answer right now.';
-      setHistory(prev => [...prev, { q: currentQ, a: answer, timeStr }]);
+      setHistory(prev => [...prev, { q: currentQ, a: answer, timeStr, timestampMs: currentTimestampMs }]);
     } catch (err) {
       console.error('AI doubt error:', err);
       setHistory(prev => [...prev, { 
         q: currentQ, 
         a: 'Sorry, I encountered an error answering your question. Please try again.', 
-        timeStr 
+        timeStr,
+        timestampMs: currentTimestampMs
       }]);
     } finally {
       setLoading(false);
@@ -106,7 +115,14 @@ export const AiDoubtDrawer: React.FC<AiDoubtDrawerProps> = ({
               <div className="p-3 bg-slate-100 rounded-2xl rounded-tr-xs text-slate-900 font-bold ml-6">
                 <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
                   <span>You</span>
-                  <span>@{item.timeStr}</span>
+                  <button
+                    type="button"
+                    onClick={() => onJumpToTimestamp(item.timestampMs)}
+                    className="text-[#993318] hover:underline font-bold cursor-pointer"
+                    title="Jump video to this timestamp"
+                  >
+                    @{item.timeStr}
+                  </button>
                 </div>
                 {item.q}
               </div>
