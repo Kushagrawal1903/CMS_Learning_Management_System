@@ -1,10 +1,16 @@
+import os
+import sys
 import pymysql
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app.core.config import settings
+
 conn = pymysql.connect(
-    host='localhost',
-    user='root',
-    password='***REMOVED***',
-    database='Campus_Active_Learning_Management_System'
+    host=settings.DB_HOST,
+    user=settings.DB_USER,
+    password=settings.DB_PASSWORD,
+    port=settings.DB_PORT,
+    database=settings.DB_NAME,
 )
 try:
     with conn.cursor() as cur:
