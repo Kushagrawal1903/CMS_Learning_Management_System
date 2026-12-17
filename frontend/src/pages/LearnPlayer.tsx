@@ -43,7 +43,7 @@ export const LearnPlayer: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [isCheckingKey, setIsCheckingKey] = useState(true);
   const [openSections, setOpenSections] = useState<Record<number, boolean>>({});
-  const [activeTab, setActiveTab] = useState<'overview' | 'notes' | 'qa' | 'faqs'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'notes' | 'faqs'>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   // Interactive Learning State
@@ -53,12 +53,10 @@ export const LearnPlayer: React.FC = () => {
   const [seekToTimestampMs, setSeekToTimestampMs] = useState<number | null>(null);
   const [seekNonce, setSeekNonce] = useState(0);
   const [isDoubtOpen, setIsDoubtOpen] = useState(false);
-  const [pendingDoubtQuestion, setPendingDoubtQuestion] = useState('');
-  const [aiKeyStatus, setAiKeyStatus] = useState<UserAiKeyStatus | null>(null);
-  const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
+  // const [aiKeyStatus, setAiKeyStatus] = useState<UserAiKeyStatus | null>(null);
+  // const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
   const [notesText, setNotesText] = useState('');
   const [notesSavedAt, setNotesSavedAt] = useState<string | null>(null);
-  const [qaInput, setQaInput] = useState('');
 
   useEffect(() => {
     if (!activeLecture) return;
@@ -106,16 +104,17 @@ export const LearnPlayer: React.FC = () => {
         setLoading(true);
         setIsCheckingKey(true);
       }
-      const [playerRes, keyData] = await Promise.all([
-        api.get(`/player/course/${slug}`),
-        getUserAiKey().catch(() => null)
-      ]);
+      const playerRes = await api.get(`/player/course/${slug}`);
+      // const [playerRes, keyData] = await Promise.all([
+      //   api.get(`/player/course/${slug}`),
+      //   getUserAiKey().catch(() => null)
+      // ]);
 
       const data: EnrolledCoursePlayer = playerRes.data;
       setPlayerData(data);
-      if (keyData) {
-        setAiKeyStatus(keyData);
-      }
+      // if (keyData) {
+      //   setAiKeyStatus(keyData);
+      // }
 
       // If active lecture is already set, update it in-place from fresh data
       setActiveLecture(prev => {
@@ -228,7 +227,7 @@ export const LearnPlayer: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-4">
-          {/* Gemini AI Key Status Pill */}
+          {/* Gemini AI Key Status Pill (commented out)
           <button
             type="button"
             onClick={() => setIsKeyModalOpen(true)}
@@ -246,6 +245,7 @@ export const LearnPlayer: React.FC = () => {
                 : 'Connect Gemini Key'}
             </span>
           </button>
+          */}
 
           {/* Ask AI Doubt Action */}
           {activeLecture && activeLecture.content_type === 'VIDEO' && (
@@ -499,7 +499,7 @@ export const LearnPlayer: React.FC = () => {
             </div>
           )}
 
-          {/* Bottom Tabs: Overview, Notes, Discussion */}
+          {/* Bottom Tabs: Overview, Notes */}
           {activeLecture && activeLecture.content_type !== 'QUIZ' && (
             <div className="bg-slate-900 rounded-2xl p-6 border border-slate-800 max-w-5xl mx-auto space-y-4">
               <div className="flex items-center gap-4 border-b border-slate-800 pb-3">
@@ -522,16 +522,6 @@ export const LearnPlayer: React.FC = () => {
                   }`}
                 >
                   Personal Notes
-                </button>
-                <button
-                  onClick={() => setActiveTab('qa')}
-                  className={`text-xs font-bold pb-2 transition-colors ${
-                    activeTab === 'qa'
-                      ? 'text-orange-400 border-b-2 border-orange-400'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Q&A Discussion
                 </button>
                 {interactiveData && interactiveData.faqs.length > 0 && (
                   <button
@@ -579,36 +569,6 @@ export const LearnPlayer: React.FC = () => {
                 </div>
               )}
 
-              {activeTab === 'qa' && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setPendingDoubtQuestion(qaInput.trim());
-                    setIsDoubtOpen(true);
-                    setQaInput('');
-                  }}
-                  className="text-xs text-slate-400 space-y-3"
-                >
-                  <p>Have a question about this lecture? Ask the AI Tutor or open the contextual doubt drawer at the current timestamp.</p>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={qaInput}
-                      onChange={(e) => setQaInput(e.target.value)}
-                      placeholder="Type a question or click Ask AI Tutor..."
-                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
-                    />
-                    <button
-                      type="submit"
-                      className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl transition flex items-center gap-1.5 shrink-0"
-                    >
-                      <Bot className="h-3.5 w-3.5" />
-                      <span>Ask AI Tutor</span>
-                    </button>
-                  </div>
-                </form>
-              )}
-
               {activeTab === 'faqs' && interactiveData && (
                 <div className="space-y-3 text-xs">
                   <h3 className="font-bold text-white text-sm">Frequently Asked Questions</h3>
@@ -631,10 +591,8 @@ export const LearnPlayer: React.FC = () => {
               lectureId={activeLecture.id}
               currentTimestampMs={currentVideoTimeMs}
               isOpen={isDoubtOpen}
-              initialQuestion={pendingDoubtQuestion}
               onClose={() => {
                 setIsDoubtOpen(false);
-                setPendingDoubtQuestion('');
               }}
               onJumpToTimestamp={(ms) => {
                 setSeekToTimestampMs(ms);
@@ -732,7 +690,7 @@ export const LearnPlayer: React.FC = () => {
         </aside>
       </div>
 
-      {/* Manual / Auto Key Modal Launcher */}
+      {/* Manual / Auto Key Modal Launcher (commented out)
       <AiKeyModal
         isOpen={isKeyModalOpen}
         onClose={() => setIsKeyModalOpen(false)}
@@ -743,6 +701,7 @@ export const LearnPlayer: React.FC = () => {
           }
         }}
       />
+      */}
     </div>
   );
 };
